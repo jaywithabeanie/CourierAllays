@@ -81,27 +81,49 @@ public final class TripPlanner {
 		return totals;
 	}
 
-	/** Whether any eligible item is below the low threshold, which is what starts a trip. */
 	public static boolean anyLow(List<ItemStack> totals, Predicate<ItemStack> eligible, int lowThreshold) {
+		return anyLow(totals, List.of(), eligible, lowThreshold);
+	}
+
+	/**
+	 * Whether any eligible item is below the low threshold, which is what starts a trip. Items the player used up
+	 * completely ({@link UsedUpTracker}) count as having 0.
+	 */
+	public static boolean anyLow(List<ItemStack> totals, List<ItemStack> usedUp, Predicate<ItemStack> eligible, int lowThreshold) {
 		for (ItemStack total : totals) {
 			if (total.getCount() < scaledThreshold(total, lowThreshold) && eligible.test(total)) {
+				return true;
+			}
+		}
+		for (ItemStack prototype : usedUp) {
+			if (!Storage.indexContains(totals, prototype) && eligible.test(prototype)) {
 				return true;
 			}
 		}
 		return false;
 	}
 
-	/**
-	 * Everything worth bringing on a trip: eligible items below the top-up threshold, lowest first.
-	 * Amounts are still unset (0); see {@link #allocate}.
-	 */
 	public static List<Request> candidates(List<ItemStack> totals, Predicate<ItemStack> eligible, int topUpThreshold) {
+		return candidates(totals, List.of(), eligible, topUpThreshold);
+	}
+
+	/**
+	 * Everything worth bringing on a trip: eligible items below the top-up threshold, plus eligible used-up items
+	 * (with 0), lowest first. Amounts are still unset (0); see {@link #allocate}.
+	 */
+	public static List<Request> candidates(List<ItemStack> totals, List<ItemStack> usedUp, Predicate<ItemStack> eligible, int topUpThreshold) {
 		List<Request> result = new ArrayList<>();
 		for (ItemStack total : totals) {
 			if (unitsPerItem(total) <= 0 || total.getCount() >= scaledThreshold(total, topUpThreshold) || !eligible.test(total)) {
 				continue;
 			}
 			result.add(new Request(total.copyWithCount(1), total.getCount(), 0));
+		}
+		for (ItemStack prototype : usedUp) {
+			if (unitsPerItem(prototype) <= 0 || Storage.indexContains(totals, prototype) || !eligible.test(prototype)) {
+				continue;
+			}
+			result.add(new Request(prototype.copyWithCount(1), 0, 0));
 		}
 		result.sort(Comparator.comparingInt(Request::have));
 		return result;

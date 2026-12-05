@@ -30,6 +30,8 @@ public final class CourierConfig {
 	public int topUpThreshold = 32;
 	/** Ticks to wait after the first low stack before leaving, so stacks that run low meanwhile join the same trip. */
 	public int batchDelayTicks = 40;
+	/** How long (seconds) an item the player used up completely is still refilled. 0 turns this off. */
+	public int usedUpMemorySeconds = 180;
 
 	public static CourierConfig get() {
 		return instance;
@@ -58,6 +60,7 @@ public final class CourierConfig {
 		storageRadius = Math.clamp(storageRadius, 1, 16);
 		collectRadius = Math.clamp(collectRadius, 1, 64);
 		batchDelayTicks = Math.clamp(batchDelayTicks, 0, 200);
+		usedUpMemorySeconds = Math.clamp(usedUpMemorySeconds, 0, 3600);
 	}
 
 	private static void save() {

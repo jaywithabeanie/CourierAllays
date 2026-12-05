@@ -15,6 +15,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
+import net.minecraft.stats.Stats;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.util.Util;
 import net.minecraft.world.Container;
@@ -86,6 +87,8 @@ public final class CourierBrain {
 	private List<TripPlanner.Request> trip = List.of();
 	private @Nullable UUID reservedFor;
 	private final List<Item> reservedItems = new ArrayList<>();
+	private final UsedUpTracker usedUpTracker = new UsedUpTracker();
+	private int trackCooldown;
 
 	private @Nullable BlockPos visitPos;
 	private Storage.@Nullable Spot currentSpot;
@@ -172,6 +175,16 @@ public final class CourierBrain {
 
 		if (++taskTicks > TASK_TIMEOUT) {
 			reset(allay);
+		}
+		// Watched in every task, so a stack used up while the courier is busy is still noticed.
+		if (--trackCooldown <= 0) {
+			trackCooldown = EVALUATE_INTERVAL;
+			usedUpTracker.update(
+				TripPlanner.totals(inventorySlots(owner)),
+				item -> owner.getStats().getValue(Stats.ITEM_USED.get(item)),
+				level.getGameTime(),
+				CourierConfig.get().usedUpMemorySeconds * 20L
+			);
 		}
 
 		switch (task) {
@@ -264,10 +277,11 @@ public final class CourierBrain {
 		CourierConfig config = CourierConfig.get();
 		long now = level.getGameTime();
 		List<ItemStack> totals = TripPlanner.totals(inventorySlots(owner));
+		List<ItemStack> usedUp = usedUpTracker.usedUp(now);
 		var eligible = eligibility(owner, stock, now);
 
 		if (tripPlannedAt < 0) {
-			if (TripPlanner.anyLow(totals, eligible, config.refillThreshold)) {
+			if (TripPlanner.anyLow(totals, usedUp, eligible, config.refillThreshold)) {
 				tripPlannedAt = now;
 			}
 			return;
@@ -278,7 +292,7 @@ public final class CourierBrain {
 
 		tripPlannedAt = -1;
 		List<TripPlanner.Request> planned = TripPlanner.allocate(
-			TripPlanner.candidates(totals, eligible, config.topUpThreshold), TripPlanner.BUNDLE_UNITS
+			TripPlanner.candidates(totals, usedUp, eligible, config.topUpThreshold), TripPlanner.BUNDLE_UNITS
 		);
 		if (planned.isEmpty()) {
 			return;

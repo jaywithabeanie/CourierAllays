@@ -41,6 +41,41 @@ class TripPlannerTest extends MinecraftTest {
 		assertEquals(32, TripPlanner.freeUnits(cargo.toImmutable()));
 	}
 
+	// ------------------------------------------------------------------ used-up items
+
+	@Test
+	void usedUpItemsStartATrip() {
+		List<ItemStack> totals = List.of(new ItemStack(Items.DIRT, 64));
+		assertFalse(TripPlanner.anyLow(totals, List.of(), ALL, 16));
+		assertTrue(TripPlanner.anyLow(totals, List.of(new ItemStack(Items.STONE)), ALL, 16));
+		assertFalse(TripPlanner.anyLow(totals, List.of(new ItemStack(Items.STONE)), stack -> !stack.is(Items.STONE), 16),
+			"only when the used-up item is eligible (stocked, not reserved, room)");
+	}
+
+	@Test
+	void usedUpItemsComeFirstWithNothing() {
+		List<ItemStack> totals = List.of(new ItemStack(Items.DIRT, 10));
+		List<TripPlanner.Request> candidates = TripPlanner.candidates(totals, List.of(new ItemStack(Items.STONE)), ALL, 32);
+		assertEquals(2, candidates.size());
+		assertTrue(candidates.get(0).prototype().is(Items.STONE));
+		assertEquals(0, candidates.get(0).have());
+		assertEquals(64, candidates.get(0).maxUseful(), "a full stack is useful");
+	}
+
+	@Test
+	void usedUpItemsShareTheBundleFairly() {
+		List<TripPlanner.Request> trip = TripPlanner.allocate(
+			TripPlanner.candidates(List.of(new ItemStack(Items.DIRT, 10)), List.of(new ItemStack(Items.STONE)), ALL, 32), 64);
+		assertEquals(32, trip.get(0).amount(), "stone (used up)");
+		assertEquals(32, trip.get(1).amount(), "dirt (10)");
+	}
+
+	@Test
+	void usedUpItemsStillInTheInventoryAreNotDoubled() {
+		List<ItemStack> totals = List.of(new ItemStack(Items.STONE, 40));
+		assertTrue(TripPlanner.candidates(totals, List.of(new ItemStack(Items.STONE)), ALL, 32).isEmpty());
+	}
+
 	@Test
 	void totalsMergeSameItemsAndSkipToolsAndEmpty() {
 		List<ItemStack> totals = TripPlanner.totals(List.of(

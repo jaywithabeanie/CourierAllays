@@ -15,6 +15,7 @@ class CourierConfigTest {
 		assertEquals(8, config.storageRadius);
 		assertEquals(32, config.collectRadius);
 		assertEquals(40, config.batchDelayTicks);
+		assertEquals(180, config.usedUpMemorySeconds);
 	}
 
 	@Test
@@ -26,7 +27,9 @@ class CourierConfigTest {
 		config.storageRadius = 100;
 		config.collectRadius = 0;
 		config.batchDelayTicks = -1;
+		config.usedUpMemorySeconds = 999999;
 		config.sanitize();
+		assertEquals(3600, config.usedUpMemorySeconds);
 		assertEquals(8, config.maxDistance);
 		assertEquals(64, config.refillThreshold);
 		assertEquals(64, config.topUpThreshold, "top-up is never below the refill threshold");

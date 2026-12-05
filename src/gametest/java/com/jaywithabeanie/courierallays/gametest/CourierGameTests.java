@@ -9,6 +9,7 @@ import net.minecraft.core.GlobalPos;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.stats.Stats;
 import net.minecraft.util.ProblemReporter;
 import net.minecraft.world.Container;
 import net.minecraft.world.InteractionHand;
@@ -149,6 +150,53 @@ public class CourierGameTests {
 			assertEquals(helper, 5, count(s.player, Items.DIRT), "player dirt");
 			assertTrue(helper, cargo(s.allay).isEmpty(), "the courier carries nothing");
 			helper.succeed();
+		});
+	}
+
+	// ------------------------------------------------------------------ used-up stacks
+
+	@GameTest(maxTicks = 400)
+	public void usedUpStackIsRefilled(GameTestHelper helper) {
+		Setup s = setup(helper, true);
+		chest(helper).setItem(0, new ItemStack(Items.STONE, 64));
+		s.player.getInventory().setItem(0, new ItemStack(Items.STONE, 40)); // plenty: no trip
+		pickUpDeliveries(helper, s);
+		helper.runAfterDelay(30, () -> useUp(s.player, Items.STONE, 40));
+		helper.succeedWhen(() -> {
+			assertEquals(helper, 64, count(s.player, Items.STONE), "player stone");
+			assertEquals(helper, 0, chest(helper).countItem(Items.STONE), "stone left in the chest");
+		});
+	}
+
+	@GameTest(maxTicks = 260)
+	public void thrownAwayStackIsNotRefilled(GameTestHelper helper) {
+		Setup s = setup(helper, true);
+		chest(helper).setItem(0, new ItemStack(Items.STONE, 64));
+		s.player.getInventory().setItem(0, new ItemStack(Items.STONE, 40));
+		// Gone without the "times used" statistic going up, like throwing it away or storing it by hand.
+		helper.runAfterDelay(30, () -> s.player.getInventory().setItem(0, ItemStack.EMPTY));
+		helper.runAfterDelay(240, () -> {
+			assertEquals(helper, 0, count(s.player, Items.STONE), "player stone");
+			assertEquals(helper, 64, chest(helper).countItem(Items.STONE), "stone in the chest");
+			helper.succeed();
+		});
+	}
+
+	@GameTest(maxTicks = 500)
+	public void stackUsedUpWhileBusyIsRefilledAfterwards(GameTestHelper helper) {
+		Setup s = setup(helper, true);
+		chest(helper).setItem(0, new ItemStack(Items.STONE, 64));
+		chest(helper).setItem(1, new ItemStack(Items.DIRT, 1));
+		s.player.getInventory().setItem(0, new ItemStack(Items.STONE, 40));
+		s.player.getInventory().setItem(1, new ItemStack(Items.DIRT, 64)); // so the cargo goes back to storage
+		BundleContents.Mutable contents = new BundleContents.Mutable();
+		contents.tryInsert(new ItemStack(Items.DIRT, 20));
+		s.allay.getMainHandItem().set(DataComponents.BUNDLE_CONTENTS, contents.toImmutable());
+		pickUpDeliveries(helper, s);
+		helper.runAfterDelay(15, () -> useUp(s.player, Items.STONE, 40)); // while the courier is returning the dirt
+		helper.succeedWhen(() -> {
+			assertEquals(helper, 21, chest(helper).countItem(Items.DIRT), "dirt returned first");
+			assertEquals(helper, 64, count(s.player, Items.STONE), "player stone");
 		});
 	}
 
@@ -395,6 +443,17 @@ public class CourierGameTests {
 				item.playerTouch(s.player);
 			}
 		});
+	}
+
+	/** Simulates placing every one of an item: the stack disappears and the "times used" statistic goes up. */
+	private static void useUp(ServerPlayer player, Item item, int amount) {
+		Inventory inventory = player.getInventory();
+		for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
+			if (inventory.getItem(slot).is(item)) {
+				inventory.setItem(slot, ItemStack.EMPTY);
+			}
+		}
+		player.awardStat(Stats.ITEM_USED.get(item), amount);
 	}
 
 	private static ItemEntity drop(GameTestHelper helper, ItemStack stack, Vec3 relative) {
