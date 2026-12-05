@@ -1,16 +1,22 @@
 package com.jaywithabeanie.courierallays;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.Container;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.BundleContents;
+import net.minecraft.world.level.block.ChestBlock;
 import net.minecraft.world.level.block.entity.BarrelBlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.block.entity.ShulkerBoxBlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.ChestType;
+import org.jspecify.annotations.Nullable;
 
 /**
  * The containers around a courier's note block: chests (incl. trapped and copper), barrels and placed shulker boxes.
@@ -22,14 +28,21 @@ public final class Storage {
 	private BlockPos scannedAround;
 	private long lastScan = Long.MIN_VALUE;
 
-	public static boolean isStorage(BlockEntity blockEntity) {
+	/** One container the courier can fly to and open. A double chest is one spot (at one of its halves). */
+	public record Spot(BlockPos pos, Container container) {
+	}
+
+	public static boolean isStorage(@Nullable BlockEntity blockEntity) {
 		return blockEntity instanceof ChestBlockEntity
 			|| blockEntity instanceof BarrelBlockEntity
 			|| blockEntity instanceof ShulkerBoxBlockEntity;
 	}
 
-	/** Returns the containers near the note block, rescanning every few seconds. */
-	public List<Container> containers(ServerLevel level, BlockPos noteBlock) {
+	/**
+	 * The containers near the note block, rescanning every few seconds. Double chests are combined into one container,
+	 * and chests that can't be opened (a block or cat on top) are skipped, like the copper golem does.
+	 */
+	public List<Spot> spots(ServerLevel level, BlockPos noteBlock) {
 		long now = level.getGameTime();
 		if (!noteBlock.equals(scannedAround) || now - lastScan >= RESCAN_INTERVAL) {
 			rescan(level, noteBlock);
@@ -37,13 +50,89 @@ public final class Storage {
 			scannedAround = noteBlock.immutable();
 		}
 
-		List<Container> result = new ArrayList<>(positions.size());
+		List<Spot> result = new ArrayList<>(positions.size());
+		Set<BlockPos> covered = new HashSet<>();
 		for (BlockPos pos : positions) {
-			if (level.isLoaded(pos) && level.getBlockEntity(pos) instanceof Container container && isStorage((BlockEntity) container)) {
-				result.add(container);
+			if (covered.contains(pos) || !level.isLoaded(pos)) {
+				continue;
+			}
+			BlockEntity blockEntity = level.getBlockEntity(pos);
+			if (!isStorage(blockEntity)) {
+				continue;
+			}
+			BlockState state = level.getBlockState(pos);
+			if (state.getBlock() instanceof ChestBlock chestBlock) {
+				Container combined = ChestBlock.getContainer(chestBlock, state, level, pos, false);
+				if (combined == null) {
+					continue;
+				}
+				if (state.getValue(ChestBlock.TYPE) != ChestType.SINGLE) {
+					covered.add(ChestBlock.getConnectedBlockPos(pos, state));
+				}
+				result.add(new Spot(pos, combined));
+			} else {
+				result.add(new Spot(pos, (Container) blockEntity));
 			}
 		}
 		return result;
+	}
+
+	public static List<Container> containersOf(List<Spot> spots) {
+		List<Container> containers = new ArrayList<>(spots.size());
+		for (Spot spot : spots) {
+			containers.add(spot.container());
+		}
+		return containers;
+	}
+
+	/**
+	 * Which container a stack should be brought to, using the same order as {@link #insert}: a container that can
+	 * merge it into a stack of the same item, then a free slot in a container that holds the item, then any free slot.
+	 *
+	 * @return the container's index, or -1 when no container can take any of it
+	 */
+	public static int insertTarget(List<Container> containers, ItemStack stack) {
+		int holdingWithFreeSlot = -1;
+		int anyFreeSlot = -1;
+		for (int i = 0; i < containers.size(); i++) {
+			Container container = containers.get(i);
+			if (!accepts(container, stack)) {
+				continue;
+			}
+			int max = container.getMaxStackSize(stack);
+			boolean holds = false;
+			boolean canMerge = false;
+			boolean freeSlot = false;
+			for (int slot = 0; slot < container.getContainerSize(); slot++) {
+				ItemStack inSlot = container.getItem(slot);
+				if (inSlot.isEmpty()) {
+					freeSlot |= container.canPlaceItem(slot, stack);
+				} else if (ItemStack.isSameItemSameComponents(inSlot, stack)) {
+					holds = true;
+					canMerge |= inSlot.getCount() < Math.min(max, inSlot.getMaxStackSize());
+				}
+			}
+			if (canMerge) {
+				return i;
+			}
+			if (holds && freeSlot && holdingWithFreeSlot < 0) {
+				holdingWithFreeSlot = i;
+			}
+			if (freeSlot && anyFreeSlot < 0) {
+				anyFreeSlot = i;
+			}
+		}
+		return holdingWithFreeSlot >= 0 ? holdingWithFreeSlot : anyFreeSlot;
+	}
+
+	/** @return the index of the first container holding the item, or -1 */
+	public static int extractSource(List<Container> containers, ItemStack prototype) {
+		for (int i = 0; i < containers.size(); i++) {
+			if (holdsItem(containers.get(i), prototype)) {
+				return i;
+			}
+		}
+		return -1;
 	}
 
 	public void invalidate() {

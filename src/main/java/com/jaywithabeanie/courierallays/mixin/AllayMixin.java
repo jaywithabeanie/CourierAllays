@@ -3,18 +3,21 @@ package com.jaywithabeanie.courierallays.mixin;
 import com.jaywithabeanie.courierallays.CourierBrain;
 import com.jaywithabeanie.courierallays.CourierHolder;
 import com.llamalad7.mixinextras.injector.v2.WrapWithCondition;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.GlobalPos;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.ContainerUser;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.ai.Brain;
 import net.minecraft.world.entity.animal.allay.Allay;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.BundleContents;
+import net.minecraft.world.level.block.entity.ContainerOpenersCounter;
 import net.minecraft.world.level.storage.ValueInput;
 import net.minecraft.world.level.storage.ValueOutput;
 import org.spongepowered.asm.mixin.Mixin;
@@ -25,7 +28,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(Allay.class)
-public abstract class AllayMixin implements CourierHolder {
+public abstract class AllayMixin implements CourierHolder, ContainerUser {
 	@Unique
 	private static final String HOME_KEY = "courier_allays:home";
 
@@ -35,6 +38,17 @@ public abstract class AllayMixin implements CourierHolder {
 	@Override
 	public CourierBrain courierAllays$getCourier() {
 		return courierAllays$courier;
+	}
+
+	/** Like the copper golem: a courier opens containers, and vanilla keeps them open while this returns true. */
+	@Override
+	public boolean hasContainerOpen(ContainerOpenersCounter container, BlockPos blockPos) {
+		return courierAllays$courier.hasContainerOpen(((Allay) (Object) this).level(), blockPos);
+	}
+
+	@Override
+	public double getContainerInteractionRange() {
+		return CourierBrain.CONTAINER_INTERACTION_RANGE;
 	}
 
 	/** Run the courier logic before the vanilla brain. */

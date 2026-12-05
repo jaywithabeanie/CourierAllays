@@ -133,6 +133,58 @@ class StorageTest extends MinecraftTest {
 		assertFalse(Storage.indexContains(index, new ItemStack(Items.COBBLESTONE)));
 	}
 
+	// ------------------------------------------------------------------ choosing which container to visit
+
+	@Test
+	void insertTargetPrefersAContainerThatCanMergeTheStack() {
+		SimpleContainer empty = new SimpleContainer(9);
+		SimpleContainer holding = new SimpleContainer(9);
+		holding.setItem(3, new ItemStack(Items.STONE, 10));
+		assertEquals(1, Storage.insertTarget(List.of(empty, holding), new ItemStack(Items.STONE, 5)));
+	}
+
+	@Test
+	void insertTargetThenPrefersAFreeSlotNextToTheSameItem() {
+		SimpleContainer empty = new SimpleContainer(9);
+		SimpleContainer holdingFull = new SimpleContainer(2);
+		holdingFull.setItem(0, new ItemStack(Items.STONE, 64));
+		assertEquals(1, Storage.insertTarget(List.of(empty, holdingFull), new ItemStack(Items.STONE, 5)),
+			"a full stack of stone plus a free slot beats an unrelated empty container");
+	}
+
+	@Test
+	void insertTargetFallsBackToAnyFreeSlot() {
+		SimpleContainer full = new SimpleContainer(1);
+		full.setItem(0, new ItemStack(Items.DIRT, 64));
+		SimpleContainer empty = new SimpleContainer(9);
+		assertEquals(1, Storage.insertTarget(List.of(full, empty), new ItemStack(Items.STONE, 5)));
+	}
+
+	@Test
+	void insertTargetFindsNothingWhenEverythingIsFull() {
+		SimpleContainer full = new SimpleContainer(1);
+		full.setItem(0, new ItemStack(Items.STONE, 64));
+		assertEquals(-1, Storage.insertTarget(List.of(full), new ItemStack(Items.STONE, 5)));
+	}
+
+	@Test
+	void insertTargetSkipsShulkerBoxesForShulkerBoxes() {
+		ShulkerBoxBlockEntity shulker = new ShulkerBoxBlockEntity(BlockPos.ZERO, Blocks.SHULKER_BOX.defaultBlockState());
+		SimpleContainer chest = new SimpleContainer(9);
+		assertEquals(1, Storage.insertTarget(List.<Container>of(shulker, chest), new ItemStack(Items.SHULKER_BOX)));
+		assertEquals(0, Storage.insertTarget(List.<Container>of(shulker, chest), new ItemStack(Items.STONE)));
+	}
+
+	@Test
+	void extractSourceFindsTheContainerHoldingTheItem() {
+		SimpleContainer dirt = new SimpleContainer(3);
+		dirt.setItem(0, new ItemStack(Items.DIRT, 5));
+		SimpleContainer stone = new SimpleContainer(3);
+		stone.setItem(2, new ItemStack(Items.STONE, 5));
+		assertEquals(1, Storage.extractSource(List.of(dirt, stone), new ItemStack(Items.STONE)));
+		assertEquals(-1, Storage.extractSource(List.of(dirt, stone), new ItemStack(Items.COBBLESTONE)));
+	}
+
 	private static int count(Container container, Item item) {
 		return container.countItem(item);
 	}
