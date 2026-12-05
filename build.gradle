@@ -3,6 +3,12 @@ plugins {
 	id 'maven-publish'
 }
 
+// OneDrive locks files in build/ while syncing them, which randomly breaks builds.
+// When the project lives in OneDrive, keep the build output in the user folder instead (not synced).
+if (projectDir.absolutePath.contains("OneDrive")) {
+	layout.buildDirectory = new File(System.getProperty("user.home"), ".gradle-builds/${rootProject.name}")
+}
+
 repositories {
 	// Loom adds the Minecraft and Fabric repositories automatically.
 	// Only add repositories here when depending on other mods.
@@ -16,11 +22,31 @@ loom {
 	}
 }
 
+fabricApi {
+	// In-world GameTests live in src/gametest and run with `gradlew runGameTest` (also part of `gradlew build`).
+	configureTests {
+		createSourceSet = true
+		modId = "courier_allays_gametest"
+		enableClientGameTests = false
+		eula = true
+	}
+}
+
 dependencies {
 	// To change the versions see the gradle.properties file
 	minecraft "com.mojang:minecraft:${project.minecraft_version}"
 	implementation "net.fabricmc:fabric-loader:${project.loader_version}"
 	implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+
+	// Unit tests run inside Fabric Loader so Minecraft classes (ItemStack, containers...) can be used.
+	testImplementation "net.fabricmc:fabric-loader-junit:${project.loader_version}"
+	testImplementation platform("org.junit:junit-bom:${project.junit_version}")
+	testImplementation "org.junit.jupiter:junit-jupiter"
+	testRuntimeOnly "org.junit.platform:junit-platform-launcher"
+}
+
+test {
+	useJUnitPlatform()
 }
 
 processResources {

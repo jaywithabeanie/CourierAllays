@@ -1,6 +1,7 @@
 package com.jaywithabeanie.courierallays;
 
 import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 
 import net.minecraft.resources.Identifier;
 
@@ -13,6 +14,10 @@ public class CourierAllays implements ModInitializer {
 
 	@Override
 	public void onInitialize() {
+		CourierConfig.load();
+		// Re-read the config on every server start, so owners can edit it between restarts.
+		ServerLifecycleEvents.SERVER_STARTING.register(server -> CourierConfig.load());
+		ServerLifecycleEvents.SERVER_STOPPED.register(server -> Reservations.clear());
 		LOGGER.info("Courier Allays loaded");
 	}
 

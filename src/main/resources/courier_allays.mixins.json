@@ -3,6 +3,8 @@
 	"package": "com.jaywithabeanie.courierallays.mixin",
 	"compatibilityLevel": "JAVA_25",
 	"mixins": [
+		"AllayMixin",
+		"AllayVibrationUserMixin"
 	],
 	"injectors": {
 		"defaultRequire": 1
