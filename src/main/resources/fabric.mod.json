@@ -1,0 +1,32 @@
+{
+	"schemaVersion": 1,
+	"id": "courier_allays",
+	"version": "${version}",
+	"name": "Courier Allays",
+	"description": "Give an allay an empty bundle and it becomes your courier: it restocks your inventory from storage marked by a note block, and carries leftovers back.",
+	"authors": [
+		"JayWithABeanie"
+	],
+	"contact": {
+		"homepage": "https://github.com/jaywithabeanie/CourierAllays",
+		"sources": "https://github.com/jaywithabeanie/CourierAllays",
+		"issues": "https://github.com/jaywithabeanie/CourierAllays/issues"
+	},
+	"license": "MIT",
+	"icon": "assets/courier_allays/icon.png",
+	"environment": "*",
+	"entrypoints": {
+		"main": [
+			"com.jaywithabeanie.courierallays.CourierAllays"
+		]
+	},
+	"mixins": [
+		"courier_allays.mixins.json"
+	],
+	"depends": {
+		"fabricloader": ">=0.20.1",
+		"minecraft": "~26.3",
+		"java": ">=25",
+		"fabric-api": "*"
+	}
+}
