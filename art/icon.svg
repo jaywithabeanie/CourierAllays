@@ -1,0 +1,88 @@
+﻿<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">  <!-- Colours sampled from the vanilla allay (32x32) and bundle (16x16) textures. -->
+  <defs>
+    <linearGradient id="hFront" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#9CFCFF"/><stop offset="0.2" stop-color="#64FBFF"/>
+      <stop offset="0.45" stop-color="#4CE9FF"/><stop offset="0.75" stop-color="#3DE0F7"/><stop offset="1" stop-color="#2CD5EC"/>
+    </linearGradient>
+    <linearGradient id="hTop" x1="0" y1="1" x2="0.4" y2="0">
+      <stop offset="0" stop-color="#9CFCFF"/><stop offset="0.5" stop-color="#80FCFF"/><stop offset="1" stop-color="#64FBFF"/>
+    </linearGradient>
+    <linearGradient id="hSide" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3CC6E6"/><stop offset="0.5" stop-color="#2AB0D9"/><stop offset="1" stop-color="#1D93C4"/>
+    </linearGradient>
+    <linearGradient id="bFront" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#28B3E8"/><stop offset="0.7" stop-color="#22CFFF"/><stop offset="1" stop-color="#429CDA" stop-opacity="0.6"/>
+    </linearGradient>
+    <linearGradient id="wingFill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2983D1" stop-opacity="0.63"/><stop offset="0.6" stop-color="#2E87D6" stop-opacity="0.63"/><stop offset="1" stop-color="#388CD9" stop-opacity="0.63"/>
+    </linearGradient>
+    <linearGradient id="arm" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#4CE9FF"/><stop offset="0.5" stop-color="#22CFFF"/><stop offset="1" stop-color="#28B3E8"/>
+    </linearGradient>
+    <radialGradient id="pouch" cx="0.36" cy="0.32" r="0.75">
+      <stop offset="0" stop-color="#DA8C55"/><stop offset="0.35" stop-color="#CD7B46"/>
+      <stop offset="0.72" stop-color="#A6572C"/><stop offset="1" stop-color="#7D4034"/>
+    </radialGradient>
+    <linearGradient id="lobe" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#CD7B46"/><stop offset="1" stop-color="#A6572C"/>
+    </linearGradient>
+    <linearGradient id="flap" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7D4034"/><stop offset="1" stop-color="#623220"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.45" r="0.5">
+      <stop offset="0" stop-color="#64FBFF" stop-opacity="0.35"/><stop offset="1" stop-color="#64FBFF" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <g stroke-linejoin="round" stroke-linecap="round" paint-order="stroke">
+    <!-- wings: flat translucent panels with a dripping lower edge -->
+    <g stroke="#1B5E9E" stroke-width="5" stroke-opacity="0.8" fill="url(#wingFill)">
+      <path d="M192 236 L62 206 C52 204 46 210 46 218 L46 262 C44 274 50 290 56 296 C62 290 64 280 66 272 C76 276 84 280 88 284 C90 300 92 316 98 324 C104 316 106 300 108 292 L146 306 C148 316 150 326 156 330 C162 324 164 314 164 308 L192 312 Z"/>
+      <path d="M282 236 L412 206 C422 204 428 210 428 218 L428 262 C430 274 424 290 418 296 C412 290 410 280 408 272 C398 276 390 280 386 284 C384 300 382 316 376 324 C370 316 368 300 366 292 L328 306 C326 316 324 326 318 330 C312 324 310 314 310 308 L282 312 Z"/>
+    </g>
+    <g fill="none" stroke="#388CD9" stroke-width="5" stroke-opacity="0.7">
+      <path d="M186 268 L60 244"/><path d="M288 268 L414 244"/>
+    </g>
+
+    <g stroke="#0B2F45" stroke-width="6">
+      <!-- body: 3 x 4 x 2 -->
+      <path d="M270 220 L286 208 L286 324 L270 340 Z" fill="#3487C0"/>
+      <rect x="180" y="220" width="90" height="120" fill="url(#bFront)"/>
+      <!-- arms reaching round the bundle -->
+      <path d="M186 236 C172 266 160 306 154 346" fill="none" stroke="#0B2F45" stroke-width="32"/>
+      <path d="M264 236 C284 264 304 300 316 340" fill="none" stroke="#0B2F45" stroke-width="32"/>
+      <path d="M186 236 C172 266 160 306 154 346" fill="none" stroke="url(#arm)" stroke-width="22"/>
+      <path d="M264 236 C284 264 304 300 316 340" fill="none" stroke="url(#arm)" stroke-width="22"/>
+
+      <!-- head: 5 x 5 x 5 cube, top and right side visible -->
+      <path d="M150 70 L190 40 L340 40 L300 70 Z" fill="url(#hTop)"/>
+      <path d="M300 70 L340 40 L340 190 L300 220 Z" fill="url(#hSide)"/>
+      <rect x="150" y="70" width="150" height="150" rx="6" fill="url(#hFront)"/>
+    </g>
+    <!-- eyes: one texel wide, two tall, one texel apart (texels are 30 px here) -->
+    <rect x="181" y="131" width="28" height="58" rx="5" fill="#FFFFFF"/>
+    <rect x="241" y="131" width="28" height="58" rx="5" fill="#FFFFFF"/>
+    <!-- soft rim light where the texture's face edge is brighter -->
+    <path d="M156 78 L294 78" stroke="#D8FFFF" stroke-width="6" stroke-opacity="0.6" fill="none"/>
+
+    <!-- bundle, traced from the 16x16 item texture (1 texel = 16 px) -->
+    <g transform="translate(110 226) scale(16)" stroke="#421E01" stroke-width="0.42">
+      <path d="M7.9 5.9 C8.2 4.6 8.4 3.4 8.7 2.2 C9.9 2 11.4 2.4 12.5 3 C13.4 3.5 13.4 4.4 12.7 5 C12.2 5.5 11.7 5.9 11.5 6.3 Z" fill="url(#flap)"/>
+      <path d="M9.4 3.1 C10.5 3.2 11.5 3.6 12.1 4.1" fill="none" stroke="#A6572C" stroke-width="0.45"/>
+      <path d="M5.3 5.6 C5 4.4 5.2 3 6.2 2.3 C7.1 1.9 8 2.4 8.3 3.3 C8.6 4.2 8.6 5 8.4 5.9 Z" fill="url(#lobe)"/>
+      <path d="M6.4 3 C6.2 3.7 6.3 4.4 6.6 5" fill="none" stroke="#E39A62" stroke-width="0.4"/>
+      <path d="M5 6.2 C3.5 7 2.2 8.5 2.2 10.5 C2.2 12.8 3.8 14.4 6.5 14.6 L10.5 14.6 C12.6 14.4 13.8 13 13.8 11 C13.8 8.6 12.6 7 11.5 6.3 Z" fill="url(#pouch)"/>
+      <path d="M7 9.2 C8 9.4 9.2 10.4 10 12.2" fill="none" stroke="#A6572C" stroke-width="0.45"/>
+      <path d="M3.8 9 C3.4 10 3.4 11.2 3.8 12" fill="none" stroke="#E39A62" stroke-width="0.45" stroke-opacity="0.8"/>
+      <path d="M5 5.7 C6.6 6.3 9.4 6.7 11.7 6.3" fill="none" stroke="#B79963" stroke-width="1.05"/>
+      <path d="M8.3 6.8 C8.4 7.4 8.5 7.9 8.8 8.4" fill="none" stroke="#B79963" stroke-width="0.6"/>
+      <circle cx="8.3" cy="6.4" r="0.7" fill="#DFC38D"/>
+    </g>
+
+    <!-- hands -->
+    <g stroke="#0B2F45" stroke-width="6" fill="#22CFFF">
+      <rect x="138" y="332" width="32" height="32" rx="7"/>
+      <rect x="300" y="326" width="32" height="32" rx="7"/>
+    </g>
+  </g>
+</svg>
