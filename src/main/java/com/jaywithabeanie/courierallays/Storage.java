@@ -6,7 +6,6 @@ import java.util.List;
 import java.util.Set;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.tags.BlockTags;
 import net.minecraft.world.Container;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.BundleContents;
@@ -21,7 +20,7 @@ import org.jspecify.annotations.Nullable;
 
 /**
  * The containers around a courier's note block: chests (incl. trapped and copper), barrels and placed shulker boxes,
- * plus the optional drop-off copper chest on top of the note block.
+ * plus the optional drop-off container on top of the note block.
  */
 public final class Storage {
 	private static final int RESCAN_INTERVAL = 100;
@@ -43,7 +42,7 @@ public final class Storage {
 	/**
 	 * The containers near the note block, rescanning every few seconds. Double chests are combined into one container,
 	 * and chests that can't be opened (a block or cat on top) are skipped, like the copper golem does. The drop-off
-	 * copper chest on top of the note block ({@link #dropBox}) is never part of the storage.
+	 * container on top of the note block ({@link #dropBox}) is never part of the storage.
 	 */
 	public List<Spot> spots(ServerLevel level, BlockPos noteBlock) {
 		long now = level.getGameTime();
@@ -73,27 +72,21 @@ public final class Storage {
 	}
 
 	/**
-	 * The copper chest directly on top of the note block, if any: the courier's drop-off chest. It never takes items
+	 * The storage container directly on top of the note block, if any: the courier's drop-off. It never takes items
 	 * out of it, but stores everything it doesn't hand to its player there.
 	 */
 	public static @Nullable Spot dropBox(ServerLevel level, BlockPos noteBlock) {
 		BlockPos above = noteBlock.above();
-		if (!level.isLoaded(above) || !level.getBlockState(above).is(BlockTags.COPPER_CHESTS)) {
-			return null;
-		}
-		return spotAt(level, above);
+		return level.isLoaded(above) ? spotAt(level, above) : null;
 	}
 
-	/** Both halves of the drop-off chest (one position for a single chest, none without a drop-off chest). */
+	/** Both halves of the drop-off (one position for a single container, none without a drop-off). */
 	private static List<BlockPos> dropBoxHalves(ServerLevel level, BlockPos noteBlock) {
 		BlockPos above = noteBlock.above();
-		if (!level.isLoaded(above)) {
+		if (!level.isLoaded(above) || !isStorage(level.getBlockEntity(above))) {
 			return List.of();
 		}
 		BlockState state = level.getBlockState(above);
-		if (!state.is(BlockTags.COPPER_CHESTS)) {
-			return List.of();
-		}
 		if (state.getBlock() instanceof ChestBlock && state.getValue(ChestBlock.TYPE) != ChestType.SINGLE) {
 			return List.of(above, ChestBlock.getConnectedBlockPos(above, state));
 		}
@@ -123,7 +116,7 @@ public final class Storage {
 	}
 
 	/**
-	 * Which container a stack should be brought to, using the same order as {@link #insert}: a container that can
+	 * Which container a stack should be brought to, the way a player would: a container that can
 	 * merge it into a stack of the same item, then a free slot in a container that holds the item, then any free slot.
 	 *
 	 * @return the container's index, or -1 when no container can take any of it
@@ -176,20 +169,6 @@ public final class Storage {
 		}
 	}
 
-	/** One single-count stack per distinct item (item + components) in the containers. */
-	public static List<ItemStack> stockIndex(List<Container> containers) {
-		List<ItemStack> index = new ArrayList<>();
-		for (Container container : containers) {
-			for (int slot = 0; slot < container.getContainerSize(); slot++) {
-				ItemStack stack = container.getItem(slot);
-				if (!stack.isEmpty() && !indexContains(index, stack)) {
-					index.add(stack.copyWithCount(1));
-				}
-			}
-		}
-		return index;
-	}
-
 	public static boolean indexContains(List<ItemStack> index, ItemStack stack) {
 		for (ItemStack stocked : index) {
 			if (ItemStack.isSameItemSameComponents(stocked, stack)) {
@@ -200,112 +179,73 @@ public final class Storage {
 	}
 
 	/**
-	 * Moves up to {@code wanted} items matching the prototype from the containers into the bundle.
-	 * @return how many items were moved
+	 * Takes from one slot, like a player clicking it: the first slot (in slot order) holding an item that's still
+	 * wanted, up to the amount still wanted of it. The request's amount is lowered by what was taken.
+	 *
+	 * @return what was taken, or an empty stack when no slot holds anything wanted that fits in the bundle
 	 */
-	public static int extractInto(List<Container> containers, ItemStack prototype, int wanted, BundleContents.Mutable cargo) {
-		int moved = 0;
-		for (Container container : containers) {
-			boolean changed = false;
-			for (int slot = 0; slot < container.getContainerSize() && moved < wanted; slot++) {
-				ItemStack inSlot = container.getItem(slot);
-				if (!ItemStack.isSameItemSameComponents(inSlot, prototype)) {
+	public static ItemStack takeOneSlot(Container container, List<TripPlanner.Request> wanted, BundleContents.Mutable cargo) {
+		for (int slot = 0; slot < container.getContainerSize(); slot++) {
+			ItemStack inSlot = container.getItem(slot);
+			if (inSlot.isEmpty()) {
+				continue;
+			}
+			for (int i = 0; i < wanted.size(); i++) {
+				TripPlanner.Request request = wanted.get(i);
+				if (request.amount() <= 0 || !ItemStack.isSameItemSameComponents(inSlot, request.prototype())) {
 					continue;
 				}
-				int take = Math.min(inSlot.getCount(), wanted - moved);
-				int inserted = cargo.tryInsert(inSlot.copyWithCount(take));
+				ItemStack taken = inSlot.copyWithCount(Math.min(inSlot.getCount(), request.amount()));
+				int inserted = cargo.tryInsert(taken.copy());
 				if (inserted <= 0) {
-					if (changed) {
-						container.setChanged();
-					}
-					return moved;
+					break; // doesn't fit in the bundle: try another slot
 				}
 				inSlot.shrink(inserted);
 				if (inSlot.isEmpty()) {
 					container.setItem(slot, ItemStack.EMPTY);
 				}
-				moved += inserted;
-				changed = true;
-			}
-			if (changed) {
 				container.setChanged();
-			}
-			if (moved >= wanted) {
-				break;
+				wanted.set(i, request.withAmount(request.amount() - inserted));
+				return taken.copyWithCount(inserted);
 			}
 		}
-		return moved;
+		return ItemStack.EMPTY;
 	}
 
 	/**
-	 * Puts the stack into the containers: first into containers that already hold this item, then into any free slot.
-	 * The stack is shrunk by the amount stored; whatever is left could not be stored.
+	 * Puts as much of the stack as one slot takes into the container, like a player placing it: onto a stack of the
+	 * same item that has room, otherwise into the first free slot. The stack is shrunk by the amount stored.
+	 *
+	 * @return how many items were stored
 	 */
-	public static void insert(List<Container> containers, ItemStack stack) {
-		List<Container> holding = new ArrayList<>();
-		List<Container> others = new ArrayList<>();
-		for (Container container : containers) {
-			if (!accepts(container, stack)) {
-				continue;
-			}
-			(holdsItem(container, stack) ? holding : others).add(container);
+	public static int insertOneSlot(Container container, ItemStack stack) {
+		if (stack.isEmpty() || !accepts(container, stack)) {
+			return 0;
 		}
-
-		for (Container container : holding) {
-			insertInto(container, stack, true);
-			if (stack.isEmpty()) {
-				return;
-			}
-		}
-		for (Container container : holding) {
-			insertInto(container, stack, false);
-			if (stack.isEmpty()) {
-				return;
+		int max = Math.min(container.getMaxStackSize(stack), stack.getMaxStackSize());
+		for (int slot = 0; slot < container.getContainerSize(); slot++) {
+			ItemStack inSlot = container.getItem(slot);
+			if (ItemStack.isSameItemSameComponents(inSlot, stack) && inSlot.getCount() < max) {
+				int amount = Math.min(max - inSlot.getCount(), stack.getCount());
+				inSlot.grow(amount);
+				stack.shrink(amount);
+				container.setChanged();
+				return amount;
 			}
 		}
-		for (Container container : others) {
-			insertInto(container, stack, false);
-			if (stack.isEmpty()) {
-				return;
+		for (int slot = 0; slot < container.getContainerSize(); slot++) {
+			if (container.getItem(slot).isEmpty() && container.canPlaceItem(slot, stack)) {
+				int amount = Math.min(max, stack.getCount());
+				container.setItem(slot, stack.split(amount));
+				container.setChanged();
+				return amount;
 			}
 		}
+		return 0;
 	}
 
 	private static boolean accepts(Container container, ItemStack stack) {
 		// Shulker boxes can't hold items that can't go inside container items (like other shulker boxes).
 		return !(container instanceof ShulkerBoxBlockEntity) || stack.getItem().canFitInsideContainerItems();
-	}
-
-	private static boolean holdsItem(Container container, ItemStack stack) {
-		for (int slot = 0; slot < container.getContainerSize(); slot++) {
-			if (ItemStack.isSameItemSameComponents(container.getItem(slot), stack)) {
-				return true;
-			}
-		}
-		return false;
-	}
-
-	private static void insertInto(Container container, ItemStack stack, boolean mergeOnly) {
-		boolean changed = false;
-		int max = container.getMaxStackSize(stack);
-		for (int slot = 0; slot < container.getContainerSize() && !stack.isEmpty(); slot++) {
-			ItemStack inSlot = container.getItem(slot);
-			if (inSlot.isEmpty()) {
-				if (mergeOnly || !container.canPlaceItem(slot, stack)) {
-					continue;
-				}
-				int amount = Math.min(max, stack.getCount());
-				container.setItem(slot, stack.split(amount));
-				changed = true;
-			} else if (ItemStack.isSameItemSameComponents(inSlot, stack) && inSlot.getCount() < max) {
-				int amount = Math.min(max - inSlot.getCount(), stack.getCount());
-				inSlot.grow(amount);
-				stack.shrink(amount);
-				changed = true;
-			}
-		}
-		if (changed) {
-			container.setChanged();
-		}
 	}
 }

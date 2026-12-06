@@ -43,12 +43,13 @@ import org.jspecify.annotations.Nullable;
  * player is in range), this replaces the vanilla allay brain. Otherwise the vanilla brain runs as usual.
  *
  * <p>The player hands the courier one item at a time ({@link #offer}); each becomes an {@link Order}. After a short
- * wait the courier searches the storage for the ordered items, guided by its small and unreliable
- * {@link ContainerMemory}, and brings the player up to one stack of each. The cargo is stored inside the bundle the
- * allay holds, so the bundle's own capacity limits each trip.
+ * wait the courier searches the storage for the ordered items, opening containers in random order without any memory of
+ * earlier trips, and takes them slot by slot like a player. It brings the player up to one stack of each. The cargo is
+ * stored inside the bundle the allay holds, so the bundle's own capacity limits each trip.
  *
- * <p>With a copper chest on top of the note block, the courier also tidies up: when it has no orders, it picks up
- * dropped items it can see and brings them to that chest. Leftovers from orders go there too.
+ * <p>With a storage container on top of the note block (the drop-off), the courier also tidies up: when it has no
+ * orders, it picks up dropped items it can see and brings them there. Leftovers from orders go there too, since it
+ * doesn't remember where they came from.
  *
  * <p>Speeds, distances, throwing and item pickup copy the vanilla allay ({@code AllayAi}, {@code StayCloseToTarget},
  * {@code GoAndGiveItemsToTarget}, {@code NearestItemSensor}, {@code GoToWantedItem}), so a courier moves like any
@@ -83,32 +84,42 @@ public final class CourierBrain {
 
 	private static final int EVALUATE_INTERVAL = 10;
 	private static final int TASK_TIMEOUT = 20 * 30;
+	/** How long a handed item is held up before it goes into the bundle (visually). */
+	private static final int SHOW_ITEM_TICKS = 20;
 	private static final double HOME_REACH = 3.0;
 
 	// Container visits (the copper golem opens a container for 60 ticks; an allay is quicker)
 	public static final double CONTAINER_INTERACTION_RANGE = 3.0;
 	private static final double CONTAINER_REACH = 2.0;
+	/** Ticks after opening before the first slot is moved, as if looking inside. */
 	private static final int TRANSFER_TICK = 10;
-	private static final int CLOSE_TICK = 20;
+	/** Ticks between slots, like a player clicking one slot after another. */
+	private static final int SLOT_INTERVAL = 5;
+	/** Ticks the container stays open after the last slot. */
+	private static final int CLOSE_DELAY = 10;
 	private static final int MAX_TRAVEL_TICKS = 20 * 10;
 
 	private @Nullable GlobalPos home;
 	private boolean active;
 
 	private final Storage storage = new Storage();
-	private final ContainerMemory memory = new ContainerMemory();
 	private final List<Order> orders = new ArrayList<>();
 	private Task task = Task.IDLE;
 	private int taskTicks;
 	private int evaluateCooldown;
 	private int strollCooldown;
 	private int pickupCooldown;
+	private int shownTicks;
 	private @Nullable Vec3 lastMoveTarget;
 	private @Nullable UUID collectTarget;
 
 	private @Nullable BlockPos visitPos;
 	private Storage.@Nullable Spot currentSpot;
 	private int visitTicks;
+	/** The visit tick on which the open container is closed again; 0 while still moving items. */
+	private int closeAt;
+	/** What this fetch visit may still take from the open container, per order; null until the first slot. */
+	private @Nullable List<TripPlanner.Request> visitPlan;
 	private int travelTicks;
 	private @Nullable BlockPos openPos;
 	private @Nullable Container openContainer;
@@ -135,7 +146,6 @@ public final class CourierBrain {
 	public void setHome(@Nullable GlobalPos home) {
 		this.home = home;
 		storage.invalidate();
-		memory.clear();
 	}
 
 	public List<Order> getOrders() {
@@ -211,11 +221,24 @@ public final class CourierBrain {
 		orders.add(new Order(sample, sample.getMaxStackSize() - (have - 1), false));
 
 		level.playSound(null, allay, SoundEvents.ALLAY_ITEM_GIVEN, SoundSource.NEUTRAL, 2.0F, 1.0F);
-		level.playSound(null, allay, SoundEvents.BUNDLE_INSERT, SoundSource.NEUTRAL, 0.8F, 1.0F);
+		if (shownTicks > 0) {
+			putAwayShownItem(level, allay); // still holding up the previous item
+		}
+		((CourierHolder) allay).courierAllays$setShownItem(sample.copy());
+		shownTicks = SHOW_ITEM_TICKS;
 		collectTarget = null;
 		allay.getNavigation().stop();
 		setTask(Task.WAIT);
 		return true;
+	}
+
+	/** Stops holding up the handed item and shows the bundle again, as if it just put the item in. */
+	private void putAwayShownItem(ServerLevel level, Allay allay) {
+		shownTicks = 0;
+		((CourierHolder) allay).courierAllays$setShownItem(ItemStack.EMPTY);
+		if (isCourier(allay)) {
+			level.playSound(null, allay, SoundEvents.BUNDLE_INSERT, SoundSource.NEUTRAL, 0.8F, 1.0F);
+		}
 	}
 
 	private int orderFor(ItemStack stack) {
@@ -244,6 +267,9 @@ public final class CourierBrain {
 		}
 		if (pickupCooldown > 0) {
 			pickupCooldown--;
+		}
+		if (shownTicks > 0 && (--shownTicks == 0 || !isCourier(allay))) {
+			putAwayShownItem(level, allay);
 		}
 		ServerPlayer owner = findOwner(level, allay);
 		boolean nowActive = owner != null && isCourier(allay) && hasValidHome(level) && ownerInRange(owner);
@@ -372,36 +398,36 @@ public final class CourierBrain {
 		}
 	}
 
-	/** Opens containers one by one, in the order its memory suggests, until the orders are filled or the storage is searched. */
+	/** Opens containers one by one, in random order, until the orders are filled or the storage is searched. */
 	private void fetch(ServerLevel level, Allay allay, ServerPlayer owner) {
 		List<Storage.Spot> spots = reachable(storage.spots(level, home.pos()));
 		if (visitPos == null) {
-			Storage.Spot next = nextFetchSpot(level, allay, owner, spots);
+			Storage.Spot next = nextFetchSpot(allay, owner, spots);
 			if (next == null) {
 				finishFetch(allay);
 				return;
 			}
 			startVisit(next);
 		}
-		if (visit(allay, spots) == Visit.TRANSFER) {
-			takeFromContainer(level, allay, owner, currentSpot);
+		if (visit(allay, spots) == Visit.SLOT && !takeOneSlot(level, allay, owner, currentSpot)) {
+			closeSoon();
 		}
 	}
 
 	/**
-	 * The next container to open for the first order that still wants items and fits in the bundle. An order for which
-	 * every container has been opened is exhausted: the storage has no more of it.
+	 * A random container not yet opened on this trip, as long as an order still wants items that fit in the bundle. The
+	 * courier remembers nothing between trips. An order for which every container has been opened without finding any
+	 * is exhausted: the storage has no more of it.
 	 */
-	private Storage.@Nullable Spot nextFetchSpot(ServerLevel level, Allay allay, ServerPlayer owner, List<Storage.Spot> spots) {
-		List<BlockPos> unopened = new ArrayList<>();
+	private Storage.@Nullable Spot nextFetchSpot(Allay allay, ServerPlayer owner, List<Storage.Spot> spots) {
+		List<Storage.Spot> unopened = new ArrayList<>();
 		for (Storage.Spot spot : spots) {
 			if (!visited.contains(spot.pos())) {
-				unopened.add(spot.pos());
+				unopened.add(spot);
 			}
 		}
 		BundleContents cargo = cargo(allay);
 		int freeUnits = TripPlanner.freeUnits(cargo);
-		long memoryTicks = CourierConfig.get().containerMemorySeconds * 20L;
 		for (int i = 0; i < orders.size(); i++) {
 			Order order = orders.get(i);
 			if (stillWanted(order, owner, cargo) <= 0 || TripPlanner.unitsPerItem(order.prototype()) > freeUnits) {
@@ -413,40 +439,40 @@ public final class CourierBrain {
 				}
 				continue;
 			}
-			BlockPos pos = memory.searchOrder(unopened, order.prototype(), level.getGameTime(), memoryTicks, allay.getRandom()).get(0);
-			for (Storage.Spot spot : spots) {
-				if (spot.pos().equals(pos)) {
-					return spot;
-				}
-			}
+			return unopened.get(allay.getRandom().nextInt(unopened.size())); // no idea where it is: just look somewhere
 		}
 		return null;
 	}
 
-	/** Takes whatever the orders still want from this container, sharing the bundle fairly, and remembers what it saw. */
-	private void takeFromContainer(ServerLevel level, Allay allay, ServerPlayer owner, Storage.Spot spot) {
-		visited.add(spot.pos());
+	/**
+	 * Takes from one slot of the open container. On the first slot it decides how much of each order to take from this
+	 * container, sharing the free bundle space fairly between the orders.
+	 *
+	 * @return whether anything was taken; false once nothing more is wanted from this container
+	 */
+	private boolean takeOneSlot(ServerLevel level, Allay allay, ServerPlayer owner, Storage.Spot spot) {
 		BundleContents.Mutable cargo = cargo(allay).asMutable();
-		List<TripPlanner.Request> requests = new ArrayList<>();
-		for (Order order : orders) {
-			int wanted = stillWanted(order, owner, cargo.toImmutable());
-			if (wanted > 0) {
-				requests.add(new TripPlanner.Request(order.prototype(), wanted, 0));
+		if (visitPlan == null) {
+			visited.add(spot.pos());
+			List<TripPlanner.Request> requests = new ArrayList<>();
+			for (Order order : orders) {
+				int wanted = stillWanted(order, owner, cargo.toImmutable());
+				if (wanted > 0) {
+					requests.add(new TripPlanner.Request(order.prototype(), wanted, 0));
+				}
 			}
+			visitPlan = new ArrayList<>(TripPlanner.allocate(requests, TripPlanner.freeUnits(cargo.toImmutable())));
 		}
-		int moved = 0;
-		for (TripPlanner.Request request : TripPlanner.allocate(requests, TripPlanner.freeUnits(cargo.toImmutable()))) {
-			int got = Storage.extractInto(List.of(spot.container()), request.prototype(), request.amount(), cargo);
-			if (got > 0 && !Storage.indexContains(foundThisTrip, request.prototype())) {
-				foundThisTrip.add(request.prototype());
-			}
-			moved += got;
+		ItemStack taken = Storage.takeOneSlot(spot.container(), visitPlan, cargo);
+		if (taken.isEmpty()) {
+			return false;
 		}
 		setCargo(allay, cargo);
-		memory.remember(spot.pos(), Storage.stockIndex(List.of(spot.container())), level.getGameTime());
-		if (moved > 0) {
-			level.playSound(null, allay, SoundEvents.BUNDLE_INSERT, SoundSource.NEUTRAL, 0.8F, 1.0F);
+		if (!Storage.indexContains(foundThisTrip, taken)) {
+			foundThisTrip.add(taken.copyWithCount(1));
 		}
+		level.playSound(null, allay, SoundEvents.BUNDLE_INSERT, SoundSource.NEUTRAL, 0.8F, 1.0F);
+		return true;
 	}
 
 	/** Forgets which containers this trip opened, found items in or couldn't reach. */
@@ -537,8 +563,9 @@ public final class CourierBrain {
 	}
 
 	/**
-	 * Brings everything that isn't for an open order to the drop-off copper chest, or without one back into storage,
-	 * opening each container like a player would. When nothing has room, it's left at the note block.
+	 * Brings everything that isn't for an open order to the drop-off container, or without one back into storage,
+	 * opening each container and filling it slot by slot like a player would. When nothing has room, it's left at the
+	 * note block.
 	 */
 	private void store(ServerLevel level, Allay allay) {
 		if (!hasStorable(cargo(allay))) {
@@ -558,8 +585,8 @@ public final class CourierBrain {
 			}
 			startVisit(next);
 		}
-		if (visit(allay, spots) == Visit.TRANSFER) {
-			putIntoContainer(level, allay, spots);
+		if (visit(allay, spots) == Visit.SLOT && !putOneSlot(level, allay, spots)) {
+			closeSoon();
 		}
 	}
 
@@ -582,8 +609,12 @@ public final class CourierBrain {
 		return null;
 	}
 
-	/** Puts in every storable cargo stack that belongs in the open container. */
-	private void putIntoContainer(ServerLevel level, Allay allay, List<Storage.Spot> spots) {
+	/**
+	 * Puts one slot's worth of a storable cargo stack that belongs in the open container into it.
+	 *
+	 * @return whether anything was stored; false once nothing more belongs in this container
+	 */
+	private boolean putOneSlot(ServerLevel level, Allay allay, List<Storage.Spot> spots) {
 		List<Container> containers = Storage.containersOf(spots);
 		int here = -1;
 		for (int i = 0; i < spots.size(); i++) {
@@ -594,23 +625,22 @@ public final class CourierBrain {
 		BundleContents.Mutable left = new BundleContents.Mutable();
 		boolean stored = false;
 		for (ItemStack stack : cargo(allay).itemCopies().toList()) {
-			if (here >= 0 && isStorable(stack) && Storage.insertTarget(containers, stack) == here) {
-				int before = stack.getCount();
-				Storage.insert(List.of(currentSpot.container()), stack);
-				stored |= stack.getCount() < before;
+			if (!stored && here >= 0 && isStorable(stack) && Storage.insertTarget(containers, stack) == here) {
+				stored = Storage.insertOneSlot(currentSpot.container(), stack) > 0;
 			}
 			if (!stack.isEmpty()) {
 				left.tryInsert(stack);
 			}
 		}
-		setCargo(allay, left);
 		if (stored) {
-			level.playSound(null, allay, SoundEvents.BUNDLE_DROP_CONTENTS, SoundSource.NEUTRAL, 0.8F, 1.0F);
+			setCargo(allay, left);
+			level.playSound(null, allay, SoundEvents.BUNDLE_REMOVE_ONE, SoundSource.NEUTRAL, 0.8F, 1.0F);
 		}
+		return stored;
 	}
 
 	/**
-	 * No container has room: leave the storable cargo on top of the note block (or of the copper chest on it), and never
+	 * No container has room: leave the storable cargo on top of the note block (or of the drop-off on it), and never
 	 * pick those items up again.
 	 */
 	private void dropCargoAtHome(ServerLevel level, Allay allay) {
@@ -648,20 +678,23 @@ public final class CourierBrain {
 
 	// ---------------------------------------------------------------- visiting a container (like the copper golem)
 
-	private enum Visit { TRAVELLING, OPEN, TRANSFER, DONE, LOST }
+	private enum Visit { TRAVELLING, OPEN, SLOT, DONE, LOST }
 
 	private void startVisit(Storage.Spot spot) {
 		visitPos = spot.pos();
 		currentSpot = spot;
 		visitTicks = 0;
+		closeAt = 0;
+		visitPlan = null;
 		travelTicks = 0;
 		taskTicks = 0;
 		lastMoveTarget = null;
 	}
 
 	/**
-	 * Flies to the container, opens it on arrival, signals when to move the items, and closes it again. Gives up on
-	 * containers it can't reach (they are skipped for the rest of this task) or that were removed.
+	 * Flies to the container, opens it on arrival, signals every {@link #SLOT_INTERVAL} ticks when to move one slot,
+	 * and closes it again after {@link #closeSoon}. Gives up on containers it can't reach (they are skipped for the rest
+	 * of this task) or that were removed.
 	 */
 	private Visit visit(Allay allay, List<Storage.Spot> spots) {
 		Storage.Spot spot = null;
@@ -697,14 +730,22 @@ public final class CourierBrain {
 			openPos = spot.pos();
 			openContainer = spot.container();
 		}
-		if (visitTicks == TRANSFER_TICK) {
-			return Visit.TRANSFER;
+		if (closeAt > 0) {
+			if (visitTicks >= closeAt) {
+				endVisit(allay);
+				return Visit.DONE;
+			}
+			return Visit.OPEN;
 		}
-		if (visitTicks >= CLOSE_TICK) {
-			endVisit(allay);
-			return Visit.DONE;
+		if (visitTicks >= TRANSFER_TICK && (visitTicks - TRANSFER_TICK) % SLOT_INTERVAL == 0) {
+			return Visit.SLOT;
 		}
 		return Visit.OPEN;
+	}
+
+	/** Nothing more to move here: close the container after a short moment. */
+	private void closeSoon() {
+		closeAt = visitTicks + CLOSE_DELAY;
 	}
 
 	private void endVisit(Allay allay) {
@@ -712,6 +753,8 @@ public final class CourierBrain {
 		visitPos = null;
 		currentSpot = null;
 		visitTicks = 0;
+		closeAt = 0;
+		visitPlan = null;
 		travelTicks = 0;
 		lastMoveTarget = null;
 	}
@@ -810,7 +853,7 @@ public final class CourierBrain {
 
 	/**
 	 * Like the vanilla allay's item sensor: the nearest item it can see within 32 blocks (16 up or down). Only with a
-	 * drop-off chest, no open orders, mob griefing on and not right after a drop-off. Unlike vanilla it takes any item,
+	 * drop-off container, no open orders, mob griefing on and not right after a drop-off. Unlike vanilla it takes any item,
 	 * but never one another player threw (so tossing items to a friend still works) or one it left at the note block.
 	 */
 	private @Nullable ItemEntity findCollectible(ServerLevel level, Allay allay, BundleContents cargo) {

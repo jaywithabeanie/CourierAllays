@@ -8,6 +8,9 @@ import java.util.List;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.GlobalPos;
 import net.minecraft.core.component.DataComponents;
+import net.minecraft.network.syncher.EntityDataAccessor;
+import net.minecraft.network.syncher.EntityDataSerializers;
+import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.world.InteractionHand;
@@ -37,11 +40,30 @@ public abstract class AllayMixin implements CourierHolder, ContainerUser {
 	private static final String ORDERS_KEY = "courier_allays:orders";
 
 	@Unique
+	private static final EntityDataAccessor<ItemStack> COURIER_ALLAYS$SHOWN_ITEM =
+		SynchedEntityData.defineId(Allay.class, EntityDataSerializers.ITEM_STACK);
+
+	@Unique
 	private final CourierBrain courierAllays$courier = new CourierBrain();
 
 	@Override
 	public CourierBrain courierAllays$getCourier() {
 		return courierAllays$courier;
+	}
+
+	@Override
+	public ItemStack courierAllays$getShownItem() {
+		return ((Allay) (Object) this).getEntityData().get(COURIER_ALLAYS$SHOWN_ITEM);
+	}
+
+	@Override
+	public void courierAllays$setShownItem(ItemStack stack) {
+		((Allay) (Object) this).getEntityData().set(COURIER_ALLAYS$SHOWN_ITEM, stack);
+	}
+
+	@Inject(method = "defineSynchedData", at = @At("TAIL"))
+	private void courierAllays$defineShownItem(SynchedEntityData.Builder entityData, CallbackInfo ci) {
+		entityData.define(COURIER_ALLAYS$SHOWN_ITEM, ItemStack.EMPTY);
 	}
 
 	/** Like the copper golem: a courier opens containers, and vanilla keeps them open while this returns true. */

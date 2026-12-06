@@ -36,7 +36,7 @@ import net.minecraft.world.phys.Vec3;
 
 /**
  * In-world tests for the courier behaviour. Each test builds the same small setup: a stone floor, a chest (storage)
- * with a note block next to it, a mock player and an allay. Some tests put a copper chest (the drop-off chest) on top
+ * with a note block next to it, a mock player and an allay. Some tests put a copper chest or barrel (the drop-off) on top
  * of the note block. Run with {@code gradlew runGameTest}.
  */
 public class CourierGameTests {
@@ -86,12 +86,20 @@ public class CourierGameTests {
 	}
 
 	@GameTest(maxTicks = 100)
+	public void noteBlockUnderABarrelStillLinks(GameTestHelper helper) {
+		Setup s = setup(helper, false);
+		helper.setBlock(NOTE_BLOCK.above(), Blocks.BARREL);
+		helper.useBlock(NOTE_BLOCK, s.player);
+		helper.succeedWhen(() -> assertTrue(helper, homeIs(helper, s, NOTE_BLOCK), "the courier linked to the note block"));
+	}
+
+	@GameTest(maxTicks = 100)
 	public void noteBlockUnderOtherBlocksStaysSilent(GameTestHelper helper) {
 		Setup s = setup(helper, false);
-		helper.setBlock(NOTE_BLOCK.above(), Blocks.CHEST);
+		helper.setBlock(NOTE_BLOCK.above(), Blocks.STONE);
 		helper.useBlock(NOTE_BLOCK, s.player);
 		helper.runAfterDelay(60, () -> {
-			assertTrue(helper, courier(s.allay).getHome() == null, "like vanilla, a note block under a normal chest doesn't play");
+			assertTrue(helper, courier(s.allay).getHome() == null, "like vanilla, a note block under stone doesn't play");
 			helper.succeed();
 		});
 	}
@@ -134,6 +142,25 @@ public class CourierGameTests {
 		assertEquals(helper, 1, countIn(cargo(s.allay), Items.STONE), "sample in the bundle");
 		assertEquals(helper, 1, courier(s.allay).getOrders().size(), "orders");
 		helper.succeed();
+	}
+
+	@GameTest(maxTicks = 60)
+	public void handedItemIsHeldUpBrieflyThenPutAway(GameTestHelper helper) {
+		Setup s = setup(helper, true);
+		handIn(s, Items.STONE, 9);
+		assertTrue(helper, shown(s).is(Items.STONE), "the courier holds up the stone");
+		helper.runAfterDelay(10, () -> {
+			handIn(s, Items.DIRT, 4);
+			assertTrue(helper, shown(s).is(Items.DIRT), "a second hand-in shows the new item");
+		});
+		helper.runAfterDelay(35, () -> {
+			assertTrue(helper, shown(s).isEmpty(), "after a second the bundle shows again");
+			assertTrue(helper, CourierBrain.isCourier(s.allay), "the bundle never left its hand");
+			assertEquals(helper, 1, countIn(cargo(s.allay), Items.STONE), "stone sample in the bundle");
+			assertEquals(helper, 1, countIn(cargo(s.allay), Items.DIRT), "dirt sample in the bundle");
+			assertTrue(helper, courier(s.allay).describe().contains("task=WAIT"), "still waiting for more: " + courier(s.allay).describe());
+			helper.succeed();
+		});
 	}
 
 	@GameTest(maxTicks = 20)
@@ -268,6 +295,27 @@ public class CourierGameTests {
 	}
 
 	@GameTest(maxTicks = 400)
+	public void itemsAreTakenSlotBySlot(GameTestHelper helper) {
+		Setup s = setup(helper, true);
+		for (int slot = 0; slot < 3; slot++) {
+			chest(helper).setItem(slot * 4, new ItemStack(Items.STONE, 10));
+		}
+		handIn(s, Items.STONE, 1);
+		boolean[] sawOneSlotTaken = {false};
+		helper.onEachTick(() -> {
+			if (countIn(cargo(s.allay), Items.STONE) == 1 + 10) {
+				sawOneSlotTaken[0] |= chest(helper).countItem(Items.STONE) == 20 && helper.getBlockState(CHEST).getBlock() == Blocks.CHEST
+					&& courier(s.allay).hasContainerOpen(helper.getLevel(), helper.absolutePos(CHEST));
+			}
+		});
+		helper.succeedWhen(() -> {
+			assertEquals(helper, 0, chest(helper).countItem(Items.STONE), "everything is taken in the end");
+			assertTrue(helper, sawOneSlotTaken[0], "one slot at a time, with the chest open");
+			assertTrue(helper, !courier(s.allay).hasContainerOpen(helper.getLevel(), helper.absolutePos(CHEST)), "and the chest is closed again");
+		});
+	}
+
+	@GameTest(maxTicks = 400)
 	public void unstockedOrderGivesTheSampleBack(GameTestHelper helper) {
 		Setup s = setup(helper, true);
 		chest(helper).setItem(0, new ItemStack(Items.DIRT, 64));
@@ -327,6 +375,22 @@ public class CourierGameTests {
 			assertEquals(helper, 9, count(s.player, Items.STONE), "only the sample comes back");
 			assertEquals(helper, 64, copperChest(helper).countItem(Items.STONE), "stone in the copper chest");
 			assertTrue(helper, courier(s.allay).getOrders().isEmpty(), "the order is closed");
+		});
+	}
+
+	@GameTest(maxTicks = 400)
+	public void barrelOnTheNoteBlockIsADropOffToo(GameTestHelper helper) {
+		Setup s = setup(helper, true);
+		helper.setBlock(COPPER_CHEST, Blocks.BARREL);
+		Container dropOff = helper.getBlockEntity(COPPER_CHEST, BarrelBlockEntity.class);
+		dropOff.setItem(0, new ItemStack(Items.STONE, 64));
+		handIn(s, Items.STONE, 9);
+		pickUpDeliveries(helper, s);
+		helper.runAfterDelay(200, () -> drop(helper, new ItemStack(Items.DIRT, 3), DROP_POS));
+		helper.succeedWhen(() -> {
+			assertEquals(helper, 9, count(s.player, Items.STONE), "never fetched from: only the sample comes back");
+			assertEquals(helper, 64, dropOff.countItem(Items.STONE), "stone in the barrel");
+			assertEquals(helper, 3, dropOff.countItem(Items.DIRT), "the dropped dirt went into the barrel");
 		});
 	}
 
@@ -543,6 +607,10 @@ public class CourierGameTests {
 
 	private static Container chest(GameTestHelper helper) {
 		return helper.getBlockEntity(CHEST, ChestBlockEntity.class);
+	}
+
+	private static ItemStack shown(Setup s) {
+		return ((CourierHolder) s.allay).courierAllays$getShownItem();
 	}
 
 	private static Container copperChest(GameTestHelper helper) {

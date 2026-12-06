@@ -24,8 +24,6 @@ public final class CourierConfig {
 	public int storageRadius = 8;
 	/** Ticks the courier waits after being handed an item, so more items can join the same errand. */
 	public int orderWaitTicks = 60;
-	/** How long (seconds) the courier remembers what it saw in a container. */
-	public int containerMemorySeconds = 300;
 
 	public static CourierConfig get() {
 		return instance;
@@ -51,7 +49,6 @@ public final class CourierConfig {
 		maxDistance = Math.max(8, maxDistance);
 		storageRadius = Math.clamp(storageRadius, 1, 16);
 		orderWaitTicks = Math.clamp(orderWaitTicks, 0, 200);
-		containerMemorySeconds = Math.clamp(containerMemorySeconds, 0, 3600);
 	}
 
 	private static void save() {

@@ -7,6 +7,9 @@
 		"AllayVibrationUserMixin",
 		"NoteBlockMixin"
 	],
+	"client": [
+		"AllayRendererMixin"
+	],
 	"injectors": {
 		"defaultRequire": 1
 	},
