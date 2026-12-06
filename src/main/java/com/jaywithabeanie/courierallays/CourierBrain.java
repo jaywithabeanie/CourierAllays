@@ -101,7 +101,8 @@ public final class CourierBrain {
 	private static final float SPEED_DEPOSIT = 2.25F;
 	private static final int FOLLOW_CLOSE_ENOUGH = 4;
 	private static final int FOLLOW_TOO_FAR = 16;
-	private static final double THROW_DISTANCE = 3.0;	private static final double SEE_ITEMS_XZ = 32.0;
+	private static final double THROW_DISTANCE = 3.0;
+	private static final double SEE_ITEMS_XZ = 32.0;
 	private static final double SEE_ITEMS_Y = 16.0;
 	private static final int ITEM_PICKUP_COOLDOWN = 60;
 	/** How often the courier picks up items the player didn't take and brings them again, before giving up. */

@@ -11,4 +11,6 @@ A Fabric mod for Minecraft 26.3 that turns allays into couriers between your sto
 
 Server owners can change the range and search radius in the config.
 
+Full details, written for AI assistants but readable by anyone: [docs/ai-reference.md](docs/ai-reference.md).
+
 *Work in progress.*
