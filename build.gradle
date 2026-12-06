@@ -20,6 +20,12 @@ loom {
 			sourceSet sourceSets.main
 		}
 	}
+	runs {
+		client {
+			// A fixed name keeps the same offline player UUID on every launch, so allays still know their player.
+			programArgs "--username", "JayWithABeanie"
+		}
+	}
 }
 
 fabricApi {

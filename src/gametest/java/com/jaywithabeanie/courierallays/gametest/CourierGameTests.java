@@ -3,6 +3,7 @@ package com.jaywithabeanie.courierallays.gametest;
 import com.jaywithabeanie.courierallays.CourierBrain;
 import com.jaywithabeanie.courierallays.CourierHolder;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 import net.fabricmc.fabric.api.gametest.v1.GameTest;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -128,6 +129,7 @@ public class CourierGameTests {
 		assertEquals(helper, 1, orders.size(), "saved orders");
 		assertTrue(helper, orders.get(0).prototype().is(Items.STONE), "the order is for stone");
 		assertEquals(helper, 56, orders.get(0).budget(), "order budget");
+		assertEquals(helper, 0, orders.get(0).retries(), "order retries");
 		helper.succeed();
 	}
 
@@ -505,6 +507,81 @@ public class CourierGameTests {
 		});
 	}
 
+	// ------------------------------------------------------------------ items the player doesn't pick up
+
+	@GameTest(maxTicks = 1000)
+	public void missedItemsAreDeliveredAgain(GameTestHelper helper) {
+		Setup s = setup(helper, true);
+		chest(helper).setItem(0, new ItemStack(Items.STONE, 64));
+		inTheMiddle(helper, s);
+		handIn(s, Items.STONE, 60); // the order is for 5: 4 more and the sample
+		// The player ignores the first delivery, and only picks items up once the courier has gone back for them.
+		boolean[] retried = {false};
+		helper.onEachTick(() -> retried[0] |= !courier(s.allay).getOrders().isEmpty()
+			&& courier(s.allay).getOrders().get(0).retries() == 1 && countIn(cargo(s.allay), Items.STONE) > 0);
+		pickUpDeliveries(helper, s, () -> retried[0]);
+		helper.succeedWhen(() -> {
+			assertTrue(helper, retried[0], "the courier picked the missed stone up again: " + courier(s.allay).describe());
+			assertEquals(helper, 64, count(s.player, Items.STONE), "player stone");
+			assertEquals(helper, 60, chest(helper).countItem(Items.STONE), "stone left in the chest");
+			assertEquals(helper, 0, stoneOnTheGround(helper), "stone on the ground");
+			assertTrue(helper, courier(s.allay).getOrders().isEmpty(), "the order is done");
+		});
+	}
+
+	@GameTest(maxTicks = 1500)
+	public void missedItemsGoToTheDropOffAfterTwoRetries(GameTestHelper helper) {
+		Setup s = setup(helper, true);
+		helper.setBlock(COPPER_CHEST, Blocks.COPPER_CHEST.weathering().unaffected());
+		chest(helper).setItem(0, new ItemStack(Items.STONE, 64));
+		inTheMiddle(helper, s);
+		handIn(s, Items.STONE, 60);
+		int[] mostRetries = {0};
+		helper.onEachTick(() -> courier(s.allay).getOrders().forEach(order -> mostRetries[0] = Math.max(mostRetries[0], order.retries())));
+		helper.succeedWhen(() -> {
+			assertEquals(helper, CourierBrain.MAX_RETRIES, mostRetries[0], "retries: " + courier(s.allay).describe() + where(helper, s));
+			assertEquals(helper, 5, copperChest(helper).countItem(Items.STONE), "the missed stone is in the drop-off: " + courier(s.allay).describe()
+				+ " ground=" + stoneOnTheGround(helper) + " cargo=" + countIn(cargo(s.allay), Items.STONE) + " player=" + count(s.player, Items.STONE) + " chest=" + chest(helper).countItem(Items.STONE) + where(helper, s));
+			assertEquals(helper, 59, count(s.player, Items.STONE), "player stone");
+			assertTrue(helper, cargo(s.allay).isEmpty(), "the courier carries nothing");
+			assertTrue(helper, courier(s.allay).getOrders().isEmpty(), "the order is closed");
+		});
+	}
+
+	@GameTest(maxTicks = 1500)
+	public void missedItemsWithoutDropOffStayOnTheGround(GameTestHelper helper) {
+		Setup s = setup(helper, true);
+		chest(helper).setItem(0, new ItemStack(Items.STONE, 64));
+		inTheMiddle(helper, s);
+		handIn(s, Items.STONE, 60);
+		int[] mostRetries = {0};
+		helper.onEachTick(() -> courier(s.allay).getOrders().forEach(order -> mostRetries[0] = Math.max(mostRetries[0], order.retries())));
+		helper.succeedWhen(() -> {
+			assertEquals(helper, CourierBrain.MAX_RETRIES, mostRetries[0], "retries: " + courier(s.allay).describe() + where(helper, s));
+			assertTrue(helper, courier(s.allay).getOrders().isEmpty(), "the order is closed");
+			assertTrue(helper, cargo(s.allay).isEmpty(), "the courier carries nothing");
+			assertEquals(helper, 5, stoneOnTheGround(helper), "the missed stone stays on the ground");
+		});
+	}
+
+	/** Missed items land just past the player: keep them on the floor, in sight of the allay. */
+	private static void inTheMiddle(GameTestHelper helper, Setup s) {
+		s.player.snapTo(helper.absoluteVec(new Vec3(3.5, 1, 3.5)));
+	}
+
+	private static String where(GameTestHelper helper, Setup s) {
+		AABB area = new AABB(helper.absolutePos(BlockPos.ZERO)).expandTowards(8, 8, 8).inflate(4);
+		StringBuilder b = new StringBuilder(" allay=" + helper.relativeVec(s.allay.position()) + " player=" + helper.relativeVec(s.player.position()));
+		helper.getLevel().getEntitiesOfClass(ItemEntity.class, area, item -> true).forEach(item -> b.append(" item=" + item.getItem() + "@" + helper.relativeVec(item.position())));
+		return b.toString();
+	}
+
+	private static int stoneOnTheGround(GameTestHelper helper) {
+		AABB area = new AABB(helper.absolutePos(BlockPos.ZERO)).expandTowards(8, 8, 8).inflate(4);
+		return helper.getLevel().getEntitiesOfClass(ItemEntity.class, area, item -> item.isAlive() && item.getItem().is(Items.STONE))
+			.stream().mapToInt(item -> item.getItem().getCount()).sum();
+	}
+
 	// ------------------------------------------------------------------ giving the bundle back
 
 	@GameTest(maxTicks = 20)
@@ -578,7 +655,15 @@ public class CourierGameTests {
 	 * to items that land a little short, so the reach is a bit wider than vanilla's.
 	 */
 	private static void pickUpDeliveries(GameTestHelper helper, Setup s) {
+		pickUpDeliveries(helper, s, () -> true);
+	}
+
+	/** Like {@link #pickUpDeliveries(GameTestHelper, Setup)}, but only on ticks where {@code when} is true. */
+	private static void pickUpDeliveries(GameTestHelper helper, Setup s, BooleanSupplier when) {
 		helper.onEachTick(() -> {
+			if (!when.getAsBoolean()) {
+				return;
+			}
 			AABB reach = s.player.getBoundingBox().inflate(2.5, 1.0, 2.5);
 			for (ItemEntity item : helper.getLevel().getEntitiesOfClass(ItemEntity.class, reach)) {
 				item.playerTouch(s.player);

@@ -61,13 +61,31 @@ public final class CourierBrain {
 	/**
 	 * An item the player asked for. {@code budget} is how many the player may still get in total (the sample in the
 	 * bundle included), so they never end up with more than one stack. {@code exhausted}: a search found no more.
+	 * {@code retries}: how often the courier picked up items the player didn't take, to bring them again.
 	 */
-	public record Order(ItemStack prototype, int budget, boolean exhausted) {
+	public record Order(ItemStack prototype, int budget, boolean exhausted, int retries) {
 		public static final Codec<Order> CODEC = RecordCodecBuilder.create(instance -> instance.group(
 			ItemStack.CODEC.fieldOf("item").forGetter(Order::prototype),
 			Codec.INT.fieldOf("budget").forGetter(Order::budget),
-			Codec.BOOL.optionalFieldOf("exhausted", false).forGetter(Order::exhausted)
+			Codec.BOOL.optionalFieldOf("exhausted", false).forGetter(Order::exhausted),
+			Codec.INT.optionalFieldOf("retries", 0).forGetter(Order::retries)
 		).apply(instance, Order::new));
+
+		public Order(ItemStack prototype, int budget) {
+			this(prototype, budget, false, 0);
+		}
+
+		Order withBudget(int newBudget) {
+			return new Order(prototype, newBudget, exhausted, retries);
+		}
+
+		Order asExhausted() {
+			return new Order(prototype, budget, true, retries);
+		}
+
+		Order retried() {
+			return new Order(prototype, budget, exhausted, retries + 1);
+		}
 	}
 
 	// Vanilla allay values
@@ -81,6 +99,8 @@ public final class CourierBrain {
 	private static final double SEE_ITEMS_XZ = 32.0;
 	private static final double SEE_ITEMS_Y = 16.0;
 	private static final int ITEM_PICKUP_COOLDOWN = 60;
+	/** How often the courier picks up items the player didn't take and brings them again, before giving up. */
+	public static final int MAX_RETRIES = 2;
 
 	private static final int EVALUATE_INTERVAL = 10;
 	private static final int TASK_TIMEOUT = 20 * 30;
@@ -132,6 +152,10 @@ public final class CourierBrain {
 	private final Set<BlockPos> unreachable = new HashSet<>();
 	/** Item entities this courier dropped itself because storage was full; never collect those again. */
 	private final Set<UUID> ignoredItems = new HashSet<>();
+	/** Items thrown to the player for an open order; picked up again and brought back if the player leaves them. */
+	private final Set<UUID> thrownItems = new HashSet<>();
+	/** The orders whose missed items are being picked up again right now (one retry round). */
+	private final List<ItemStack> retrying = new ArrayList<>();
 
 	// ---------------------------------------------------------------- state
 
@@ -218,7 +242,7 @@ public final class CourierBrain {
 		setCargo(allay, cargo);
 		held.consume(1, player);
 		// Everything they'll get counts, the sample included: up to one stack after giving one away.
-		orders.add(new Order(sample, sample.getMaxStackSize() - (have - 1), false));
+		orders.add(new Order(sample, sample.getMaxStackSize() - (have - 1)));
 
 		level.playSound(null, allay, SoundEvents.ALLAY_ITEM_GIVEN, SoundSource.NEUTRAL, 2.0F, 1.0F);
 		if (shownTicks > 0) {
@@ -263,7 +287,7 @@ public final class CourierBrain {
 
 	public void tick(ServerLevel level, Allay allay) {
 		if (!isCourier(allay)) {
-			orders.clear(); // the bundle was taken back, with the samples in it
+			clearOrders(); // the bundle was taken back, with the samples in it
 		}
 		if (pickupCooldown > 0) {
 			pickupCooldown--;
@@ -371,12 +395,27 @@ public final class CourierBrain {
 			setTask(Task.STORE); // make room first
 			return;
 		}
+		// Picking up what the player missed: gather all of it before bringing it back.
+		ItemEntity missed = findMissedDelivery(level, allay, cargo);
+		if (missed != null && !retrying.isEmpty()) {
+			goCollect(missed);
+			return;
+		}
+		retrying.clear();
 		if (cargo.itemCopies().anyMatch(stack -> isDeliverable(owner, stack))) {
 			setTask(Task.DELIVER);
 			return;
 		}
+		if (missed != null) {
+			if (pickupCooldown > 0) {
+				return; // like vanilla, give the player a moment to pick the items up
+			}
+			startRetryRound(level);
+			goCollect(missed);
+			return;
+		}
 		// Nothing more can be fetched or handed over: the orders are done, and whatever is left of them is stored.
-		orders.clear();
+		clearOrders();
 		ItemEntity collectible = findCollectible(level, allay, cargo);
 		if (collectible != null) {
 			collectTarget = collectible.getUUID();
@@ -435,7 +474,7 @@ public final class CourierBrain {
 			}
 			if (unopened.isEmpty()) {
 				if (!Storage.indexContains(foundThisTrip, order.prototype())) {
-					orders.set(i, new Order(order.prototype(), order.budget(), true)); // searched everywhere: none left
+					orders.set(i, order.asExhausted()); // searched everywhere: none left
 				}
 				continue;
 			}
@@ -488,7 +527,10 @@ public final class CourierBrain {
 		setTask(Task.IDLE);
 	}
 
-	/** Like vanilla: fly to the player, and once within 3 blocks (eye to eye) throw one item per tick. */
+	/**
+	 * Like vanilla: fly to the player, and once within 3 blocks (eye to eye) throw one item per tick. Items the player
+	 * leaves lying are picked up again after a moment and brought back, up to {@link #MAX_RETRIES} times.
+	 */
 	private void deliver(ServerLevel level, Allay allay, ServerPlayer owner) {
 		Vec3 eye = owner.getEyePosition();
 		allay.getLookControl().setLookAt(owner);
@@ -525,9 +567,8 @@ public final class CourierBrain {
 			return;
 		}
 		int index = orderFor(thrown);
-		Order order = orders.get(index);
-		orders.set(index, new Order(order.prototype(), order.budget() - 1, order.exhausted()));
-		throwTo(level, allay, owner, thrown);
+		orders.set(index, orders.get(index).withBudget(orders.get(index).budget() - 1));
+		thrownItems.add(throwTo(level, allay, owner, thrown).getUUID());
 	}
 
 	/** Like vanilla: fly to the nearest dropped item and take it. */
@@ -538,17 +579,31 @@ public final class CourierBrain {
 			return;
 		}
 
-		moveTo(allay, item.position(), SPEED_RETRIEVE_ITEM);
+		if (taskTicks > MAX_TRAVEL_TICKS) {
+			// Can't get to it: leave it be, rather than trying forever.
+			ignoredItems.add(item.getUUID());
+			thrownItems.remove(item.getUUID());
+			collectTarget = null;
+			evaluateCooldown = 0;
+			setTask(Task.IDLE);
+			return;
+		}
+		moveTo(allay, item.position(), 0, SPEED_RETRIEVE_ITEM); // right onto the item, like vanilla GoToWantedItem
 		// Same reach as vanilla mob pickup: the allay's box grown by 1 block.
 		if (!allay.getBoundingBox().inflate(1.0).intersects(item.getBoundingBox())) {
 			return;
 		}
 
 		ItemStack remaining = item.getItem().copy();
+		int index = thrownItems.contains(item.getUUID()) ? orderFor(remaining) : -1;
 		BundleContents.Mutable cargo = cargo(allay).asMutable();
 		int inserted = cargo.tryInsert(remaining);
 		if (inserted > 0) {
 			setCargo(allay, cargo);
+			if (index >= 0) {
+				// The player didn't take these: they may have them again.
+				orders.set(index, orders.get(index).withBudget(orders.get(index).budget() + inserted));
+			}
 			allay.take(item, inserted);
 			if (remaining.isEmpty()) {
 				item.discard();
@@ -914,17 +969,21 @@ public final class CourierBrain {
 		}
 	}
 
-	/** Paths to the target, but only re-paths when the target moved or the previous path ended. */
+	/** Paths to within a block of the target, but only re-paths when the target moved or the previous path ended. */
 	private void moveTo(Allay allay, Vec3 target, float speed) {
+		moveTo(allay, target, 1, speed);
+	}
+
+	private void moveTo(Allay allay, Vec3 target, int reachRange, float speed) {
 		boolean targetMoved = lastMoveTarget == null || lastMoveTarget.distanceToSqr(target) > 1.0;
 		if (targetMoved || allay.getNavigation().isDone()) {
-			allay.getNavigation().moveTo(target.x, target.y, target.z, speed);
+			allay.getNavigation().moveTo(target.x, target.y, target.z, reachRange, speed);
 			lastMoveTarget = target;
 		}
 	}
 
 	/** Same as vanilla allay throwing (aimed just above the eyes), but only the owner can pick the item up. */
-	private static void throwTo(ServerLevel level, Allay allay, ServerPlayer owner, ItemStack stack) {
+	private static ItemEntity throwTo(ServerLevel level, Allay allay, ServerPlayer owner, ItemStack stack) {
 		Vec3 target = owner.getEyePosition().add(0.0, 1.0, 0.0);
 		ItemEntity item = new ItemEntity(level, allay.getX(), allay.getEyeY() - 0.2F, allay.getZ(), stack);
 		item.setThrower(allay);
@@ -936,6 +995,7 @@ public final class CourierBrain {
 			float pitch = Util.getRandom(Allay.THROW_SOUND_PITCHES, level.getRandom());
 			level.playSound(null, allay, SoundEvents.ALLAY_THROW, SoundSource.NEUTRAL, 1.0F, pitch);
 		}
+		return item;
 	}
 
 	private static BundleContents cargo(Allay allay) {
@@ -944,6 +1004,69 @@ public final class CourierBrain {
 
 	private static void setCargo(Allay allay, BundleContents.Mutable cargo) {
 		allay.getMainHandItem().set(DataComponents.BUNDLE_CONTENTS, cargo.toImmutable());
+	}
+
+	private void goCollect(ItemEntity item) {
+		collectTarget = item.getUUID();
+		setTask(Task.COLLECT);
+	}
+
+	/** The orders are done (or the bundle is gone): items thrown for them are normal drops from now on. */
+	private void clearOrders() {
+		orders.clear();
+		thrownItems.clear();
+		retrying.clear();
+	}
+
+	/**
+	 * The nearest item the courier threw to the player for an open order that is still lying around, if that order may
+	 * still be retried. Forgets thrown items that are gone (picked up or despawned).
+	 */
+	private @Nullable ItemEntity findMissedDelivery(ServerLevel level, Allay allay, BundleContents cargo) {
+		int freeUnits = TripPlanner.freeUnits(cargo);
+		ItemEntity nearest = null;
+		Iterator<UUID> it = thrownItems.iterator();
+		while (it.hasNext()) {
+			if (!(level.getEntity(it.next()) instanceof ItemEntity item) || !item.isAlive()) {
+				it.remove();
+				continue;
+			}
+			int index = orderFor(item.getItem());
+			if (index < 0 || !mayRetry(orders.get(index))
+				|| TripPlanner.unitsPerItem(item.getItem()) > freeUnits || !item.closerThan(allay, SEE_ITEMS_XZ)
+				|| !allay.hasLineOfSight(item)) {
+				continue;
+			}
+			if (nearest == null || allay.distanceToSqr(item) < allay.distanceToSqr(nearest)) {
+				nearest = item;
+			}
+		}
+		return nearest;
+	}
+
+	private boolean mayRetry(Order order) {
+		return order.retries() < MAX_RETRIES || Storage.indexContains(retrying, order.prototype());
+	}
+
+	/** Starts picking up missed items again: counts one retry for every order that has some lying around. */
+	private void startRetryRound(ServerLevel level) {
+		for (int i = 0; i < orders.size(); i++) {
+			Order order = orders.get(i);
+			if (order.retries() < MAX_RETRIES && hasMissedItems(level, order)) {
+				orders.set(i, order.retried());
+				retrying.add(order.prototype().copyWithCount(1));
+			}
+		}
+	}
+
+	private boolean hasMissedItems(ServerLevel level, Order order) {
+		for (UUID id : thrownItems) {
+			if (level.getEntity(id) instanceof ItemEntity item && item.isAlive()
+				&& ItemStack.isSameItemSameComponents(item.getItem(), order.prototype())) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private void pruneIgnoredItems(ServerLevel level) {
