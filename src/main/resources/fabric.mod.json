@@ -30,6 +30,6 @@
 		"fabric-api": "*"
 	},
 	"suggests": {
-		"better_copper_golems": "*"
+		"enhanced_copper_golems": "*"
 	}
 }
