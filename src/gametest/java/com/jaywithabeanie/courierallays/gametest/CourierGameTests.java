@@ -380,6 +380,60 @@ public class CourierGameTests {
 	}
 
 	@GameTest(maxTicks = 600)
+	public void partialStockSearchesEachContainerOnce(GameTestHelper helper) {
+		Setup s = setup(helper, true);
+		BlockPos[] barrels = {BARREL, new BlockPos(6, 1, 3)};
+		for (BlockPos pos : barrels) {
+			helper.setBlock(pos, Blocks.BARREL);
+		}
+		helper.getBlockEntity(barrels[0], BarrelBlockEntity.class).setItem(0, new ItemStack(Items.STONE, 20));
+		helper.getBlockEntity(barrels[1], BarrelBlockEntity.class).setItem(0, new ItemStack(Items.DIRT, 64));
+		handIn(s, Items.STONE, 9);
+		pickUpDeliveries(helper, s);
+		int[] opens = new int[barrels.length];
+		boolean[] wasOpen = new boolean[barrels.length];
+		helper.onEachTick(() -> {
+			for (int i = 0; i < barrels.length; i++) {
+				boolean open = helper.getBlockState(barrels[i]).getValue(BarrelBlock.OPEN);
+				if (open && !wasOpen[i]) {
+					opens[i]++;
+				}
+				wasOpen[i] = open;
+			}
+		});
+		helper.succeedWhen(() -> {
+			assertEquals(helper, 8 + 1 + 20, count(s.player, Items.STONE), "player stone: " + courier(s.allay).describe());
+			assertTrue(helper, courier(s.allay).getOrders().isEmpty(), "the order is closed");
+			assertTrue(helper, cargo(s.allay).isEmpty(), "the courier carries nothing");
+			assertEquals(helper, 1, opens[0], "times the barrel with stone was opened");
+			assertEquals(helper, 1, opens[1], "times the barrel with dirt was opened");
+		});
+	}
+
+	@GameTest(maxTicks = 600)
+	public void bundleIsEmptiedBeforeFetching(GameTestHelper helper) {
+		Setup s = setup(helper, true);
+		helper.setBlock(COPPER_CHEST, Blocks.COPPER_CHEST.weathering().unaffected());
+		chest(helper).setItem(0, new ItemStack(Items.STONE, 64));
+		BundleContents.Mutable contents = new BundleContents.Mutable();
+		contents.tryInsert(new ItemStack(Items.DIRT, 4));
+		s.allay.getMainHandItem().set(DataComponents.BUNDLE_CONTENTS, contents.toImmutable());
+		handIn(s, Items.STONE, 9); // taken: it's not storing yet
+		pickUpDeliveries(helper, s);
+		int[] dirtStoredWhenChestOpened = {-1};
+		helper.onEachTick(() -> {
+			if (dirtStoredWhenChestOpened[0] < 0 && courier(s.allay).hasContainerOpen(helper.getLevel(), helper.absolutePos(CHEST))) {
+				dirtStoredWhenChestOpened[0] = copperChest(helper).countItem(Items.DIRT);
+			}
+		});
+		helper.succeedWhen(() -> {
+			assertEquals(helper, 64, count(s.player, Items.STONE), "player stone: " + courier(s.allay).describe());
+			assertEquals(helper, 4, dirtStoredWhenChestOpened[0], "dirt in the drop-off when the chest was first opened");
+			assertTrue(helper, cargo(s.allay).isEmpty(), "the courier carries nothing");
+		});
+	}
+
+	@GameTest(maxTicks = 600)
 	public void removedContainerIsSkipped(GameTestHelper helper) {
 		Setup s = setup(helper, true);
 		chest(helper).setItem(0, new ItemStack(Items.STONE, 64));

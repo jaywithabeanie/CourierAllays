@@ -150,10 +150,11 @@ public final class CourierBrain {
 	private @Nullable BlockPos openPos;
 	private @Nullable Container openContainer;
 	private boolean dropAtHome;
-	/** Containers already opened on this fetch trip. */
-	private final Set<BlockPos> visited = new HashSet<>();
-	/** Ordered items found on this fetch trip: a search only ends an order when it found none at all. */
-	private final List<ItemStack> foundThisTrip = new ArrayList<>();
+	/**
+	 * Containers already searched for the open order: the courier came away still wanting more, with room in the
+	 * bundle, so none of the item is left in them. Each container is searched at most once per order.
+	 */
+	private final Set<BlockPos> searched = new HashSet<>();
 	/** Containers this courier couldn't reach during the current task. */
 	private final Set<BlockPos> unreachable = new HashSet<>();
 	/** Item entities this courier dropped itself because storage was full; never collect those again. */
@@ -355,6 +356,7 @@ public final class CourierBrain {
 		endVisit(allay);
 		dropAtHome = false;
 		clearTrip();
+		searched.clear();
 		collectTarget = null;
 		allay.getNavigation().stop();
 		setTask(Task.IDLE);
@@ -363,7 +365,8 @@ public final class CourierBrain {
 	// ---------------------------------------------------------------- tasks
 
 	/**
-	 * Decides what to do next, in this order: fetch what's still wanted, hand over what's ready, store everything else,
+	 * Decides what to do next, in this order: empty the bundle of anything that isn't for the order, then fetch what's
+	 * still wanted, hand over what's ready, store everything else,
 	 * and only with nothing else to do, tidy up dropped items.
 	 */
 	private void idle(ServerLevel level, Allay allay, ServerPlayer owner) {
@@ -375,13 +378,13 @@ public final class CourierBrain {
 
 		BundleContents cargo = cargo(allay);
 		if (order != null && stillWanted(order, owner, cargo) > 0) {
+			if (hasStorable(cargo)) {
+				setTask(Task.STORE); // empty the bundle first, so the whole order fits in one trip
+				return;
+			}
 			if (TripPlanner.unitsPerItem(order.prototype()) <= TripPlanner.freeUnits(cargo)) {
 				clearTrip();
 				setTask(Task.FETCH);
-				return;
-			}
-			if (hasStorable(cargo)) {
-				setTask(Task.STORE); // make room first
 				return;
 			}
 		}
@@ -440,31 +443,36 @@ public final class CourierBrain {
 			startVisit(next);
 		}
 		if (visit(allay, spots) == Visit.SLOT && !takeOneSlot(level, allay, owner, currentSpot)) {
+			if (wantsMoreAndHasRoom(allay, owner)) {
+				searched.add(currentSpot.pos()); // still wanted more, with room for it: none left in here
+			}
 			closeSoon();
 		}
 	}
 
+	private boolean wantsMoreAndHasRoom(Allay allay, ServerPlayer owner) {
+		BundleContents cargo = cargo(allay);
+		return order != null && stillWanted(order, owner, cargo) > 0
+			&& TripPlanner.unitsPerItem(order.prototype()) <= TripPlanner.freeUnits(cargo);
+	}
+
 	/**
-	 * A random container not yet opened on this trip, as long as the order still wants items that fit in the bundle.
-	 * The courier remembers nothing between trips. When every container has been opened without finding any, the order
-	 * is exhausted: the storage has no more of it.
+	 * A random container not yet searched for this order, as long as the order still wants items that fit in the
+	 * bundle. The courier remembers nothing between orders. Once every container it can reach has been searched, the
+	 * order is exhausted: it brings back whatever it found and doesn't search again.
 	 */
 	private Storage.@Nullable Spot nextFetchSpot(Allay allay, ServerPlayer owner, List<Storage.Spot> spots) {
-		BundleContents cargo = cargo(allay);
-		if (order == null || stillWanted(order, owner, cargo) <= 0
-			|| TripPlanner.unitsPerItem(order.prototype()) > TripPlanner.freeUnits(cargo)) {
+		if (!wantsMoreAndHasRoom(allay, owner)) {
 			return null;
 		}
 		List<Storage.Spot> unopened = new ArrayList<>();
 		for (Storage.Spot spot : spots) {
-			if (!visited.contains(spot.pos())) {
+			if (!searched.contains(spot.pos())) {
 				unopened.add(spot);
 			}
 		}
 		if (unopened.isEmpty()) {
-			if (foundThisTrip.isEmpty()) {
-				order = order.asExhausted(); // searched everywhere: none left
-			}
+			order = order.asExhausted(); // searched everywhere: nothing more to find
 			return null;
 		}
 		return unopened.get(allay.getRandom().nextInt(unopened.size())); // no idea where it is: just look somewhere
@@ -478,7 +486,6 @@ public final class CourierBrain {
 	private boolean takeOneSlot(ServerLevel level, Allay allay, ServerPlayer owner, Storage.Spot spot) {
 		BundleContents.Mutable cargo = cargo(allay).asMutable();
 		if (visitPlan == null) {
-			visited.add(spot.pos());
 			List<TripPlanner.Request> requests = new ArrayList<>();
 			int wanted = order == null ? 0 : stillWanted(order, owner, cargo.toImmutable());
 			if (wanted > 0) {
@@ -491,17 +498,12 @@ public final class CourierBrain {
 			return false;
 		}
 		setCargo(allay, cargo);
-		if (!Storage.indexContains(foundThisTrip, taken)) {
-			foundThisTrip.add(taken.copyWithCount(1));
-		}
 		level.playSound(null, allay, SoundEvents.BUNDLE_INSERT, SoundSource.NEUTRAL, 0.8F, 1.0F);
 		return true;
 	}
 
-	/** Forgets which containers this trip opened, found items in or couldn't reach. */
+	/** Forgets which containers this trip couldn't reach (the searched ones are remembered for the whole order). */
 	private void clearTrip() {
-		visited.clear();
-		foundThisTrip.clear();
 		unreachable.clear();
 	}
 
@@ -1033,6 +1035,7 @@ public final class CourierBrain {
 	private void clearOrder() {
 		order = null;
 		thrownItems.clear();
+		searched.clear();
 		retrying = false;
 	}
 

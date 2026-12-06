@@ -169,15 +169,6 @@ public final class Storage {
 		}
 	}
 
-	public static boolean indexContains(List<ItemStack> index, ItemStack stack) {
-		for (ItemStack stocked : index) {
-			if (ItemStack.isSameItemSameComponents(stocked, stack)) {
-				return true;
-			}
-		}
-		return false;
-	}
-
 	/**
 	 * Takes from one slot, like a player clicking it: the first slot (in slot order) holding an item that's still
 	 * wanted, up to the amount still wanted of it. The request's amount is lowered by what was taken.

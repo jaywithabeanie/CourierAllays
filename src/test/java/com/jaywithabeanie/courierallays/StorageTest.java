@@ -1,7 +1,6 @@
 package com.jaywithabeanie.courierallays;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
@@ -101,13 +100,6 @@ class StorageTest extends MinecraftTest {
 		assertEquals(0, Storage.insertOneSlot(shulker, box));
 		assertTrue(shulker.isEmpty());
 		assertEquals(3, Storage.insertOneSlot(shulker, new ItemStack(Items.STONE, 3)), "normal items still go into shulker boxes");
-	}
-
-	@Test
-	void indexContainsComparesItemAndComponents() {
-		List<ItemStack> index = List.of(new ItemStack(Items.STONE), new ItemStack(Items.DIRT));
-		assertTrue(Storage.indexContains(index, new ItemStack(Items.STONE, 32)));
-		assertFalse(Storage.indexContains(index, new ItemStack(Items.COBBLESTONE)));
 	}
 
 	// ------------------------------------------------------------------ choosing which container to visit

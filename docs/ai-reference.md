@@ -83,10 +83,12 @@ When any of these is true, the item stays in your hand:
 
 ## How it fetches
 
-- It has **no memory** of your storage. On each trip it opens containers in **random order**, each at most once per trip.
+- It has **no memory** of your storage. For each request it opens containers in **random order**, each at most once per request.
+- Before it fetches, it always empties its bundle of anything that isn't for the order (into the drop-off or storage), so the whole order fits in one trip.
 - Visiting a container: it flies there, opens it (vanilla lid and sound), waits 10 ticks as if looking, then takes **one slot every 5 ticks**. It takes the whole stack from a slot, or less when it needs less. It closes the lid 10 ticks after its last slot.
 - It stops searching when it has enough, or when its bundle is full.
-- When every container has been opened and none had the item, the order is done ("exhausted").
+- A container counts as searched when it leaves while still wanting more with room in the bundle (so none is left in it). A visit cut short by a full bundle or a satisfied order doesn't count.
+- When every reachable container has been searched, the order is done ("exhausted"): it brings back whatever it found (the sample included) and never searches again for that order.
 - A container it can't reach within 10 seconds is skipped for the rest of that trip.
 
 ## How it delivers
@@ -182,13 +184,13 @@ Out-of-range values are clamped. An unreadable file falls back to the defaults.
 |---|---|---|
 | `IDLE` | Follows the owner; every `EVALUATE_INTERVAL` (10) ticks decides the next task (below). | any |
 | `WAIT` | Just handed an item: stands still, looks at the owner for `SHOW_ITEM_TICKS` (20). | `IDLE` |
-| `FETCH` | Visits random unvisited storage containers, taking one slot per `SLOT_INTERVAL`. | `IDLE` |
+| `FETCH` | Visits random storage containers not yet searched for this order, taking one slot per `SLOT_INTERVAL`. | `IDLE` |
 | `DELIVER` | Flies to the owner's eyes; within `THROW_DISTANCE` (3) throws one item per tick. | `IDLE` |
 | `COLLECT` | Flies onto one item entity (reach 0) and takes it (pickup box = allay box inflated by 1). | `IDLE` |
 | `STORE` | Puts storable cargo in the drop-off, or in storage without one; if nothing has room, drops it at the note block. | `IDLE` |
 
 `IDLE` decides in this order:
-1. The order still wants items and one fits in the bundle → `FETCH`. If it doesn't fit but there is storable cargo → `STORE` (make room).
+1. The order still wants items: if the bundle holds anything storable (not for the order) → `STORE` first, always; otherwise, if one fits → `FETCH`.
 2. A retry round is running and missed items are still lying around → `COLLECT` the next one.
 3. Cargo is deliverable → `DELIVER`.
 4. Missed items lie around and the pickup cooldown is over → start a retry round (`order.retried()`), then `COLLECT`.
@@ -207,7 +209,7 @@ Any task running longer than `TASK_TIMEOUT` (600 ticks) resets to `IDLE`. Becomi
   - `courier_allays:home`: a `GlobalPos`, the note block.
   - `courier_allays:orders`: a **list** of `Order`, with at most one entry. Older saves could hold several; `setOrders` keeps only the first. Keep the list format for compatibility.
 - **Synced entity data:** the "shown item" `ItemStack`, set for 1 s after a hand-in, read by `AllayRendererMixin`.
-- **Not saved:** the trip state (visited containers, thrown item UUIDs, cooldowns). A restart mid-trip restarts the search.
+- **Not saved:** the search state (`searched` containers, kept for the whole order and cleared by `clearOrder()`/`reset()`; per-trip `unreachable` ones), thrown item UUIDs, cooldowns. A restart mid-order restarts the search.
 - **Bundle units:** a bundle holds 64 units, and one item costs `64 / maxStackSize`. Items that can't go in a bundle, aren't stackable, or carry bundle contents or bees give −1 and can't be ordered or carried.
 
 ## Mixin hooks (`AllayMixin` unless noted)
@@ -274,8 +276,8 @@ Also: `Throwing.MAX_SIDEWAYS_SPEED` = 0.4; `Detour.CLEARANCE` = 1.0; `Detour.MAR
 ## Build and test
 
 - `.\gradlew.bat build` (Windows) or `./gradlew build` compiles, runs the unit tests and then the GameTests (`runGameTest`). Rerun the GameTests alone with `.\gradlew.bat runGameTest --rerun`.
-- Unit tests (46): `StorageTest` 13, `ThrowingTest` 13, `DetourTest` 10, `TripPlannerTest` 8, `CourierConfigTest` 2.
-- GameTests (39) in `CourierGameTests`, one method per behaviour (linking, hand-ins and refusals, fetching, delivery, retries, drop-off, collection, save and load, happy ghast).
+- Unit tests (45): `StorageTest` 12, `ThrowingTest` 13, `DetourTest` 10, `TripPlannerTest` 8, `CourierConfigTest` 2.
+- GameTests (41) in `CourierGameTests`, one method per behaviour (linking, hand-ins and refusals, fetching, delivery, retries, drop-off, collection, save and load, happy ghast).
 - GameTest notes:
   - The test area is an 8×8 stone floor surrounded by **barrier walls**.
   - The mock player is put in survival mode.
