@@ -11,7 +11,6 @@ class CourierConfigTest {
 		config.sanitize();
 		assertEquals(64, config.maxDistance);
 		assertEquals(8, config.storageRadius);
-		assertEquals(60, config.orderWaitTicks);
 	}
 
 	@Test
@@ -19,10 +18,8 @@ class CourierConfigTest {
 		CourierConfig config = new CourierConfig();
 		config.maxDistance = -5;
 		config.storageRadius = 100;
-		config.orderWaitTicks = 9999;
 		config.sanitize();
 		assertEquals(8, config.maxDistance);
 		assertEquals(16, config.storageRadius);
-		assertEquals(200, config.orderWaitTicks);
 	}
 }

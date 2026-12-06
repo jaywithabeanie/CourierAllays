@@ -22,8 +22,6 @@ public final class CourierConfig {
 	public int maxDistance = 64;
 	/** Radius (blocks) around the linked note block in which chests, barrels and shulker boxes count as storage. */
 	public int storageRadius = 8;
-	/** Ticks the courier waits after being handed an item, so more items can join the same errand. */
-	public int orderWaitTicks = 60;
 
 	public static CourierConfig get() {
 		return instance;
@@ -47,9 +45,7 @@ public final class CourierConfig {
 	/** Clamps every value to a sensible range. Package-private for tests. */
 	void sanitize() {
 		maxDistance = Math.max(8, maxDistance);
-		storageRadius = Math.clamp(storageRadius, 1, 16);
-		orderWaitTicks = Math.clamp(orderWaitTicks, 0, 200);
-	}
+		storageRadius = Math.clamp(storageRadius, 1, 16);	}
 
 	private static void save() {
 		try {

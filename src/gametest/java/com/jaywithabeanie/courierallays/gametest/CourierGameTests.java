@@ -18,6 +18,7 @@ import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.animal.allay.Allay;
+import net.minecraft.world.entity.animal.happyghast.HappyGhast;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
@@ -151,16 +152,23 @@ public class CourierGameTests {
 		Setup s = setup(helper, true);
 		handIn(s, Items.STONE, 9);
 		assertTrue(helper, shown(s).is(Items.STONE), "the courier holds up the stone");
-		helper.runAfterDelay(10, () -> {
-			handIn(s, Items.DIRT, 4);
-			assertTrue(helper, shown(s).is(Items.DIRT), "a second hand-in shows the new item");
-		});
-		helper.runAfterDelay(35, () -> {
+		helper.runAfterDelay(25, () -> {
 			assertTrue(helper, shown(s).isEmpty(), "after a second the bundle shows again");
 			assertTrue(helper, CourierBrain.isCourier(s.allay), "the bundle never left its hand");
 			assertEquals(helper, 1, countIn(cargo(s.allay), Items.STONE), "stone sample in the bundle");
-			assertEquals(helper, 1, countIn(cargo(s.allay), Items.DIRT), "dirt sample in the bundle");
-			assertTrue(helper, courier(s.allay).describe().contains("task=WAIT"), "still waiting for more: " + courier(s.allay).describe());
+			helper.succeed();
+		});
+	}
+
+	@GameTest(maxTicks = 60)
+	public void courierLeavesRightAfterShowingTheItem(GameTestHelper helper) {
+		Setup s = setup(helper, true);
+		chest(helper).setItem(0, new ItemStack(Items.STONE, 64));
+		handIn(s, Items.STONE, 9);
+		helper.runAfterDelay(10, () ->
+			assertTrue(helper, courier(s.allay).describe().contains("task=WAIT"), "still showing the item: " + courier(s.allay).describe()));
+		helper.runAfterDelay(25, () -> {
+			assertTrue(helper, !courier(s.allay).describe().contains("task=WAIT"), "off on the errand: " + courier(s.allay).describe());
 			helper.succeed();
 		});
 	}
@@ -168,18 +176,38 @@ public class CourierGameTests {
 	@GameTest(maxTicks = 20)
 	public void handInsThatMakeNoSenseAreRefused(GameTestHelper helper) {
 		Setup s = setup(helper, true);
-		handIn(s, Items.DIAMOND_SWORD, 1);
-		assertEquals(helper, 1, count(s.player, Items.DIAMOND_SWORD), "swords don't go in a bundle");
-		handIn(s, Items.DIRT, 64);
-		assertEquals(helper, 64, count(s.player, Items.DIRT), "the player already has a full stack");
-		handIn(s, Items.STONE, 9);
-		handIn(s, Items.STONE, 8);
-		assertEquals(helper, 8 + 8, count(s.player, Items.STONE), "the same item is only ordered once");
-		assertEquals(helper, 1, courier(s.allay).getOrders().size(), "orders");
+		assertTrue(helper, offer(s, s.player, Items.DIAMOND_SWORD, 1) == CourierBrain.Offer.REFUSED, "swords don't go in a bundle");
+		assertEquals(helper, 1, count(s.player, Items.DIAMOND_SWORD), "player swords");
+		assertTrue(helper, offer(s, s.player, Items.DIRT, 64) == CourierBrain.Offer.REFUSED, "the player already has a full stack");
+		assertEquals(helper, 64, count(s.player, Items.DIRT), "player dirt");
 
 		Setup unlinked = setup(helper, false);
-		handIn(unlinked, Items.STONE, 5);
+		assertTrue(helper, offer(unlinked, unlinked.player, Items.STONE, 5) == CourierBrain.Offer.IGNORED, "an unlinked courier ignores hand-ins");
 		assertEquals(helper, 5, count(unlinked.player, Items.STONE), "an unlinked courier takes no orders");
+		helper.succeed();
+	}
+
+	@GameTest(maxTicks = 20)
+	public void fullBundleRefusesHandIns(GameTestHelper helper) {
+		Setup s = setup(helper, true);
+		BundleContents.Mutable contents = new BundleContents.Mutable();
+		contents.tryInsert(new ItemStack(Items.STONE, 64));
+		s.allay.getMainHandItem().set(DataComponents.BUNDLE_CONTENTS, contents.toImmutable());
+		assertTrue(helper, offer(s, s.player, Items.DIRT, 3) == CourierBrain.Offer.REFUSED, "no room in the bundle");
+		assertEquals(helper, 3, count(s.player, Items.DIRT), "player dirt");
+		helper.succeed();
+	}
+
+	@GameTest(maxTicks = 20)
+	public void secondHandInWhileBusyIsRefused(GameTestHelper helper) {
+		Setup s = setup(helper, true);
+		assertTrue(helper, offer(s, s.player, Items.STONE, 9) == CourierBrain.Offer.TAKEN, "the first item is taken");
+		assertTrue(helper, offer(s, s.player, Items.DIRT, 4) == CourierBrain.Offer.REFUSED, "one item at a time");
+		assertTrue(helper, offer(s, s.player, Items.STONE, 8) == CourierBrain.Offer.REFUSED, "the same item isn't ordered twice");
+		assertEquals(helper, 4, count(s.player, Items.DIRT), "player dirt");
+		assertEquals(helper, 8 + 8, count(s.player, Items.STONE), "player stone");
+		assertEquals(helper, 1, courier(s.allay).getOrders().size(), "orders");
+		assertTrue(helper, shown(s).is(Items.STONE), "still showing the first item");
 		helper.succeed();
 	}
 
@@ -188,29 +216,11 @@ public class CourierGameTests {
 		Setup s = setup(helper, true);
 		ServerPlayer other = helper.makeMockServerPlayerInLevel();
 		other.snapTo(helper.absoluteVec(new Vec3(4.5, 1, 5.5)));
-		other.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.STONE, 5));
-		s.allay.interact(other, InteractionHand.MAIN_HAND, s.allay.position());
+		other.setGameMode(GameType.SURVIVAL);
+		assertTrue(helper, offer(s, other, Items.STONE, 5) == CourierBrain.Offer.IGNORED, "someone else's courier ignores you");
 		assertEquals(helper, 5, other.getInventory().countItem(Items.STONE), "other player's stone");
 		assertTrue(helper, courier(s.allay).getOrders().isEmpty(), "no orders");
 		helper.succeed();
-	}
-
-	@GameTest(maxTicks = 600)
-	public void courierWaitsForMoreBeforeLeaving(GameTestHelper helper) {
-		Setup s = setup(helper, true);
-		chest(helper).setItem(0, new ItemStack(Items.STONE, 64));
-		chest(helper).setItem(1, new ItemStack(Items.OAK_PLANKS, 64));
-		handIn(s, Items.STONE, 9);
-		pickUpDeliveries(helper, s);
-		helper.runAfterDelay(40, () -> {
-			InteractionResult second = handIn(s, Items.OAK_PLANKS, 1);
-			assertTrue(helper, second.consumesAction(), "still waiting, so the planks join the errand: " + courier(s.allay).describe());
-		});
-		helper.succeedWhen(() -> {
-			assertEquals(helper, 64, count(s.player, Items.STONE), "player stone");
-			assertEquals(helper, 64, count(s.player, Items.OAK_PLANKS), "player planks");
-			assertTrue(helper, courier(s.allay).getOrders().isEmpty(), "the orders are done");
-		});
 	}
 
 	@GameTest(maxTicks = 20)
@@ -218,9 +228,9 @@ public class CourierGameTests {
 		Setup s = setup(helper, true);
 		chest(helper).setItem(0, new ItemStack(Items.STONE, 64));
 		handIn(s, Items.STONE, 9);
-		// Skip the wait: make it leave now by ticking it past the wait.
+		// Make it leave now by ticking it past showing the item.
 		helper.runAfterDelay(1, () -> {
-			for (int i = 0; i < 70; i++) {
+			for (int i = 0; i < 30; i++) {
 				courier(s.allay).tick(helper.getLevel(), s.allay);
 			}
 			handIn(s, Items.DIRT, 3);
@@ -243,6 +253,28 @@ public class CourierGameTests {
 			assertEquals(helper, 64, count(s.player, Items.STONE), "player stone");
 			assertEquals(helper, 192 - 55, chest(helper).countItem(Items.STONE), "stone left in the chest");
 			assertTrue(helper, cargo(s.allay).isEmpty(), "the courier carries nothing");
+			assertTrue(helper, courier(s.allay).getOrders().isEmpty(), "the order is done");
+		});
+	}
+
+	/**
+	 * The player stands on a happy ghast, which then holds still and blocks other entities. The ghast hovers right over
+	 * the chest, so after taking the stone the courier is under it, and has to come out and fly up past its side to
+	 * bring the stone to the player on top.
+	 */
+	@GameTest(maxTicks = 800)
+	public void fetchesAroundAStillHappyGhast(GameTestHelper helper) {
+		Setup s = setup(helper, true);
+		chest(helper).setItem(0, new ItemStack(Items.STONE, 64));
+		HappyGhast ghast = helper.spawn(EntityTypes.HAPPY_GHAST, new Vec3(2.0, 3.0, 2.0));
+		ghast.setNoAi(true);
+		s.player.snapTo(helper.absoluteVec(new Vec3(2.0, 3.0 + ghast.getBbHeight(), 2.0)));
+		handIn(s, Items.STONE, 9);
+		pickUpDeliveries(helper, s);
+		helper.runAfterDelay(2, () -> assertTrue(helper, ghast.isOnStillTimeout() && ghast.canBeCollidedWith(s.allay),
+			"a happy ghast with a player on top holds still and is solid"));
+		helper.succeedWhen(() -> {
+			assertEquals(helper, 64, count(s.player, Items.STONE), "player stone on the ghast");
 			assertTrue(helper, courier(s.allay).getOrders().isEmpty(), "the order is done");
 		});
 	}
@@ -651,8 +683,24 @@ public class CourierGameTests {
 	}
 
 	/**
-	 * The mock player isn't ticked by a real connection, so let it pick up items thrown to it. A real player walks over
-	 * to items that land a little short, so the reach is a bit wider than vanilla's.
+	 * The player right-clicks the courier with {@code count} of an item, and the courier's answer is returned. Whatever
+	 * isn't taken goes back into the player's inventory.
+	 */
+	private static CourierBrain.Offer offer(Setup s, ServerPlayer player, Item item, int count) {
+		ItemStack previous = player.getMainHandItem();
+		ItemStack held = new ItemStack(item, count);
+		player.setItemInHand(InteractionHand.MAIN_HAND, held);
+		CourierBrain.Offer result = courier(s.allay).offer(s.allay, player, held);
+		player.setItemInHand(InteractionHand.MAIN_HAND, previous);
+		if (!held.isEmpty()) {
+			player.getInventory().add(held);
+		}
+		return result;
+	}
+
+	/**
+	 * The mock player isn't ticked by a real connection, so let it pick up items thrown to it, with vanilla's pickup
+	 * reach: deliveries must land at its feet.
 	 */
 	private static void pickUpDeliveries(GameTestHelper helper, Setup s) {
 		pickUpDeliveries(helper, s, () -> true);
@@ -664,7 +712,7 @@ public class CourierGameTests {
 			if (!when.getAsBoolean()) {
 				return;
 			}
-			AABB reach = s.player.getBoundingBox().inflate(2.5, 1.0, 2.5);
+			AABB reach = s.player.getBoundingBox().inflate(1.0, 0.5, 1.0);
 			for (ItemEntity item : helper.getLevel().getEntitiesOfClass(ItemEntity.class, reach)) {
 				item.playerTouch(s.player);
 			}

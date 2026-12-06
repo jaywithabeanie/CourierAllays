@@ -119,7 +119,7 @@ public abstract class AllayMixin implements CourierHolder, ContainerUser {
 			if (TripPlanner.unitsPerItem(offered) > 0) {
 				cir.setReturnValue(InteractionResult.SUCCESS);
 			}
-		} else if (courierAllays$courier.offer(self, player, offered)) {
+		} else if (courierAllays$courier.offer(self, player, offered) == CourierBrain.Offer.TAKEN) {
 			cir.setReturnValue(InteractionResult.SUCCESS);
 		}
 	}

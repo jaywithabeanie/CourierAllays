@@ -22,8 +22,9 @@ loom {
 	}
 	runs {
 		client {
-			// A fixed name keeps the same offline player UUID on every launch, so allays still know their player.
-			programArgs "--username", "JayWithABeanie"
+			// A fixed player on every launch, so allays still know their player. The real player ID of the
+			// JayWithABeanie account also makes the client load that account's skin (a public lookup, no login).
+			programArgs "--username", "JayWithABeanie", "--uuid", "606c7c4f-3d4d-4b0b-ac3d-193ac0b1ded1"
 		}
 	}
 }
