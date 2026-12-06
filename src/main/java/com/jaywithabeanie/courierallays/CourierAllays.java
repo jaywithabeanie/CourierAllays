@@ -17,7 +17,6 @@ public class CourierAllays implements ModInitializer {
 		CourierConfig.load();
 		// Re-read the config on every server start, so owners can edit it between restarts.
 		ServerLifecycleEvents.SERVER_STARTING.register(server -> CourierConfig.load());
-		ServerLifecycleEvents.SERVER_STOPPED.register(server -> Reservations.clear());
 		LOGGER.info("Courier Allays loaded");
 	}
 

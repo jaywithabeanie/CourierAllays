@@ -1,7 +1,8 @@
 package com.jaywithabeanie.courierallays;
 
+import com.mojang.serialization.Codec;
+import com.mojang.serialization.codecs.RecordCodecBuilder;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
@@ -15,7 +16,6 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
-import net.minecraft.stats.Stats;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.util.Util;
 import net.minecraft.world.Container;
@@ -26,7 +26,6 @@ import net.minecraft.world.entity.animal.allay.Allay;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
-import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.BundleContents;
 import net.minecraft.world.level.Level;
@@ -35,6 +34,7 @@ import net.minecraft.world.level.block.ChestBlock;
 import net.minecraft.world.level.block.entity.ShulkerBoxBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.ChestType;
+import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.world.phys.Vec3;
 import org.jspecify.annotations.Nullable;
 
@@ -42,14 +42,32 @@ import org.jspecify.annotations.Nullable;
  * The courier behaviour of one allay. While the courier is "active" (holds a bundle, has a linked note block and its
  * player is in range), this replaces the vanilla allay brain. Otherwise the vanilla brain runs as usual.
  *
- * <p>The cargo is stored inside the bundle the allay holds, so the bundle's own capacity limits each trip. Decisions
- * about what to fetch live in {@link TripPlanner}; this class does the moving, picking up and throwing.
+ * <p>The player hands the courier one item at a time ({@link #offer}); each becomes an {@link Order}. After a short
+ * wait the courier searches the storage for the ordered items, guided by its small and unreliable
+ * {@link ContainerMemory}, and brings the player up to one stack of each. The cargo is stored inside the bundle the
+ * allay holds, so the bundle's own capacity limits each trip.
  *
- * <p>Speeds, distances and throwing copy the vanilla allay ({@code AllayAi}, {@code StayCloseToTarget},
- * {@code GoAndGiveItemsToTarget}), so a courier moves and delivers like any other allay.
+ * <p>With a copper chest on top of the note block, the courier also tidies up: when it has no orders, it picks up
+ * dropped items it can see and brings them to that chest. Leftovers from orders go there too.
+ *
+ * <p>Speeds, distances, throwing and item pickup copy the vanilla allay ({@code AllayAi}, {@code StayCloseToTarget},
+ * {@code GoAndGiveItemsToTarget}, {@code NearestItemSensor}, {@code GoToWantedItem}), so a courier moves like any
+ * other allay.
  */
 public final class CourierBrain {
-	private enum Task { IDLE, COLLECT, FETCH, DELIVER, RETURN }
+	private enum Task { IDLE, WAIT, FETCH, DELIVER, COLLECT, STORE }
+
+	/**
+	 * An item the player asked for. {@code budget} is how many the player may still get in total (the sample in the
+	 * bundle included), so they never end up with more than one stack. {@code exhausted}: a search found no more.
+	 */
+	public record Order(ItemStack prototype, int budget, boolean exhausted) {
+		public static final Codec<Order> CODEC = RecordCodecBuilder.create(instance -> instance.group(
+			ItemStack.CODEC.fieldOf("item").forGetter(Order::prototype),
+			Codec.INT.fieldOf("budget").forGetter(Order::budget),
+			Codec.BOOL.optionalFieldOf("exhausted", false).forGetter(Order::exhausted)
+		).apply(instance, Order::new));
+	}
 
 	// Vanilla allay values
 	private static final float SPEED_IDLE = 1.0F;
@@ -59,6 +77,9 @@ public final class CourierBrain {
 	private static final int FOLLOW_TOO_FAR = 16;
 	private static final double THROW_DISTANCE = 3.0;
 	private static final Vec3 THROW_VELOCITY = new Vec3(0.2F, 0.3F, 0.2F);
+	private static final double SEE_ITEMS_XZ = 32.0;
+	private static final double SEE_ITEMS_Y = 16.0;
+	private static final int ITEM_PICKUP_COOLDOWN = 60;
 
 	private static final int EVALUATE_INTERVAL = 10;
 	private static final int TASK_TIMEOUT = 20 * 30;
@@ -70,25 +91,20 @@ public final class CourierBrain {
 	private static final int TRANSFER_TICK = 10;
 	private static final int CLOSE_TICK = 20;
 	private static final int MAX_TRAVEL_TICKS = 20 * 10;
-	/** Dropped items must be this old before a courier takes them, so the player gets the first chance. */
-	private static final int MIN_ITEM_AGE = 60;
 
 	private @Nullable GlobalPos home;
 	private boolean active;
 
 	private final Storage storage = new Storage();
+	private final ContainerMemory memory = new ContainerMemory();
+	private final List<Order> orders = new ArrayList<>();
 	private Task task = Task.IDLE;
 	private int taskTicks;
 	private int evaluateCooldown;
 	private int strollCooldown;
-	private long tripPlannedAt = -1;
+	private int pickupCooldown;
 	private @Nullable Vec3 lastMoveTarget;
 	private @Nullable UUID collectTarget;
-	private List<TripPlanner.Request> trip = List.of();
-	private @Nullable UUID reservedFor;
-	private final List<Item> reservedItems = new ArrayList<>();
-	private final UsedUpTracker usedUpTracker = new UsedUpTracker();
-	private int trackCooldown;
 
 	private @Nullable BlockPos visitPos;
 	private Storage.@Nullable Spot currentSpot;
@@ -97,12 +113,12 @@ public final class CourierBrain {
 	private @Nullable BlockPos openPos;
 	private @Nullable Container openContainer;
 	private boolean dropAtHome;
+	/** Containers already opened on this fetch trip. */
+	private final Set<BlockPos> visited = new HashSet<>();
+	/** Ordered items found on this fetch trip: a search only ends an order when it found none at all. */
+	private final List<ItemStack> foundThisTrip = new ArrayList<>();
 	/** Containers this courier couldn't reach during the current task. */
 	private final Set<BlockPos> unreachable = new HashSet<>();
-	/** Items fetched on the current trip: delivered even when the player isn't "low" on them any more. */
-	private final List<ItemStack> fetchedForOwner = new ArrayList<>();
-	/** Items the owner threw away themselves: always put back in storage, never handed back. */
-	private final List<ItemStack> returnOnly = new ArrayList<>();
 	/** Item entities this courier dropped itself because storage was full; never collect those again. */
 	private final Set<UUID> ignoredItems = new HashSet<>();
 
@@ -119,12 +135,22 @@ public final class CourierBrain {
 	public void setHome(@Nullable GlobalPos home) {
 		this.home = home;
 		storage.invalidate();
+		memory.clear();
+	}
+
+	public List<Order> getOrders() {
+		return List.copyOf(orders);
+	}
+
+	public void setOrders(List<Order> loaded) {
+		orders.clear();
+		orders.addAll(loaded);
 	}
 
 	/** A short description of what the courier is doing, for debugging and test failure messages. */
 	public String describe() {
 		return "task=" + task + " active=" + active + " visit=" + visitPos + " visitTicks=" + visitTicks
-			+ " trip=" + trip.size() + " plannedAt=" + tripPlannedAt + " dropAtHome=" + dropAtHome;
+			+ " orders=" + orders + " dropAtHome=" + dropAtHome;
 	}
 
 	/** Whether the courier logic drives the allay this tick (the vanilla brain is skipped). */
@@ -151,9 +177,74 @@ public final class CourierBrain {
 		return true;
 	}
 
+	// ---------------------------------------------------------------- ordering
+
+	/**
+	 * The player hands the courier an item: one goes into the bundle as a sample, and the courier waits a moment for
+	 * more before it fetches them.
+	 *
+	 * @return whether the item was taken
+	 */
+	public boolean offer(Allay allay, Player player, ItemStack held) {
+		if (!(allay.level() instanceof ServerLevel level) || !(player instanceof ServerPlayer owner)
+			|| findOwner(level, allay) != owner || !isCourier(allay) || !hasValidHome(level) || !ownerInRange(owner)) {
+			return false;
+		}
+		if (task != Task.IDLE && task != Task.WAIT && task != Task.COLLECT) {
+			return false; // busy with an errand
+		}
+		int units = TripPlanner.unitsPerItem(held);
+		BundleContents.Mutable cargo = cargo(allay).asMutable();
+		if (units <= 0 || TripPlanner.freeUnits(cargo.toImmutable()) < units || orderFor(held) >= 0) {
+			return false;
+		}
+		int have = countOf(owner, held);
+		if (have >= held.getMaxStackSize()) {
+			return false;
+		}
+
+		ItemStack sample = held.copyWithCount(1);
+		cargo.tryInsert(sample.copy());
+		setCargo(allay, cargo);
+		held.consume(1, player);
+		// Everything they'll get counts, the sample included: up to one stack after giving one away.
+		orders.add(new Order(sample, sample.getMaxStackSize() - (have - 1), false));
+
+		level.playSound(null, allay, SoundEvents.ALLAY_ITEM_GIVEN, SoundSource.NEUTRAL, 2.0F, 1.0F);
+		level.playSound(null, allay, SoundEvents.BUNDLE_INSERT, SoundSource.NEUTRAL, 0.8F, 1.0F);
+		collectTarget = null;
+		allay.getNavigation().stop();
+		setTask(Task.WAIT);
+		return true;
+	}
+
+	private int orderFor(ItemStack stack) {
+		for (int i = 0; i < orders.size(); i++) {
+			if (ItemStack.isSameItemSameComponents(orders.get(i).prototype(), stack)) {
+				return i;
+			}
+		}
+		return -1;
+	}
+
+	/** How many more of an order to fetch: up to its budget and one stack, minus what's already in the bundle. */
+	private int stillWanted(Order order, ServerPlayer owner, BundleContents cargo) {
+		if (order.exhausted()) {
+			return 0;
+		}
+		int room = order.prototype().getMaxStackSize() - countOf(owner, order.prototype());
+		return Math.min(order.budget(), room) - countIn(cargo, order.prototype());
+	}
+
 	// ---------------------------------------------------------------- tick
 
 	public void tick(ServerLevel level, Allay allay) {
+		if (!isCourier(allay)) {
+			orders.clear(); // the bundle was taken back, with the samples in it
+		}
+		if (pickupCooldown > 0) {
+			pickupCooldown--;
+		}
 		ServerPlayer owner = findOwner(level, allay);
 		boolean nowActive = owner != null && isCourier(allay) && hasValidHome(level) && ownerInRange(owner);
 		if (!nowActive) {
@@ -169,30 +260,20 @@ public final class CourierBrain {
 			allay.getBrain().eraseMemory(MemoryModuleType.LIKED_NOTEBLOCK_POSITION);
 			allay.getBrain().eraseMemory(MemoryModuleType.LIKED_NOTEBLOCK_COOLDOWN_TICKS);
 			allay.getBrain().eraseMemory(MemoryModuleType.WALK_TARGET);
-			setTask(Task.IDLE);
 		}
 		active = true;
 
 		if (++taskTicks > TASK_TIMEOUT) {
 			reset(allay);
 		}
-		// Watched in every task, so a stack used up while the courier is busy is still noticed.
-		if (--trackCooldown <= 0) {
-			trackCooldown = EVALUATE_INTERVAL;
-			usedUpTracker.update(
-				TripPlanner.totals(inventorySlots(owner)),
-				item -> owner.getStats().getValue(Stats.ITEM_USED.get(item)),
-				level.getGameTime(),
-				CourierConfig.get().usedUpMemorySeconds * 20L
-			);
-		}
 
 		switch (task) {
 			case IDLE -> idle(level, allay, owner);
-			case COLLECT -> collect(level, allay, owner);
-			case FETCH -> fetch(level, allay);
+			case WAIT -> waitForMore(allay, owner);
+			case FETCH -> fetch(level, allay, owner);
 			case DELIVER -> deliver(level, allay, owner);
-			case RETURN -> returnToStorage(level, allay);
+			case COLLECT -> collect(level, allay);
+			case STORE -> store(level, allay);
 		}
 	}
 
@@ -229,10 +310,7 @@ public final class CourierBrain {
 	private void reset(Allay allay) {
 		endVisit(allay);
 		dropAtHome = false;
-		unreachable.clear();
-		releaseReservations();
-		trip = List.of();
-		tripPlannedAt = -1;
+		clearTrip();
 		collectTarget = null;
 		allay.getNavigation().stop();
 		setTask(Task.IDLE);
@@ -240,6 +318,10 @@ public final class CourierBrain {
 
 	// ---------------------------------------------------------------- tasks
 
+	/**
+	 * Decides what to do next, in this order: fetch what's still wanted, hand over what's ready, store everything else,
+	 * and only with nothing else to do, tidy up dropped items.
+	 */
 	private void idle(ServerLevel level, Allay allay, ServerPlayer owner) {
 		followOwner(allay, owner);
 		if (--evaluateCooldown > 0) {
@@ -248,111 +330,53 @@ public final class CourierBrain {
 		evaluateCooldown = EVALUATE_INTERVAL;
 
 		BundleContents cargo = cargo(allay);
-		forgetItemsNotInCargo(cargo);
-
+		boolean wantsMore = false;
+		for (Order order : orders) {
+			if (stillWanted(order, owner, cargo) > 0) {
+				wantsMore = true;
+				if (TripPlanner.unitsPerItem(order.prototype()) <= TripPlanner.freeUnits(cargo)) {
+					clearTrip();
+					setTask(Task.FETCH);
+					return;
+				}
+			}
+		}
+		if (wantsMore && hasStorable(cargo)) {
+			setTask(Task.STORE); // make room first
+			return;
+		}
 		if (cargo.itemCopies().anyMatch(stack -> isDeliverable(owner, stack))) {
 			setTask(Task.DELIVER);
 			return;
 		}
-
-		List<ItemStack> stock = Storage.stockIndex(Storage.containersOf(storage.spots(level, home.pos())));
-
-		ItemEntity collectible = findCollectible(level, allay, owner, cargo, stock);
+		// Nothing more can be fetched or handed over: the orders are done, and whatever is left of them is stored.
+		orders.clear();
+		ItemEntity collectible = findCollectible(level, allay, cargo);
 		if (collectible != null) {
 			collectTarget = collectible.getUUID();
 			setTask(Task.COLLECT);
 			return;
 		}
-
 		if (!cargo.isEmpty()) {
-			setTask(Task.RETURN);
-			return;
+			setTask(Task.STORE);
 		}
-
-		planTrip(level, owner, stock);
 	}
 
-	/** Waits {@code batchDelayTicks} after the first low stack, then leaves with everything worth topping up. */
-	private void planTrip(ServerLevel level, ServerPlayer owner, List<ItemStack> stock) {
-		CourierConfig config = CourierConfig.get();
-		long now = level.getGameTime();
-		List<ItemStack> totals = TripPlanner.totals(inventorySlots(owner));
-		List<ItemStack> usedUp = usedUpTracker.usedUp(now);
-		var eligible = eligibility(owner, stock, now);
-
-		if (tripPlannedAt < 0) {
-			if (TripPlanner.anyLow(totals, usedUp, eligible, config.refillThreshold)) {
-				tripPlannedAt = now;
-			}
-			return;
-		}
-		if (now - tripPlannedAt < config.batchDelayTicks) {
-			return;
-		}
-
-		tripPlannedAt = -1;
-		List<TripPlanner.Request> planned = TripPlanner.allocate(
-			TripPlanner.candidates(totals, usedUp, eligible, config.topUpThreshold), TripPlanner.BUNDLE_UNITS
-		);
-		if (planned.isEmpty()) {
-			return;
-		}
-		trip = planned;
-		reservedFor = owner.getUUID();
-		for (TripPlanner.Request request : planned) {
-			Reservations.reserve(owner.getUUID(), request.prototype().getItem(), now);
-			reservedItems.add(request.prototype().getItem());
-		}
-		setTask(Task.FETCH);
-	}
-
-	private java.util.function.Predicate<ItemStack> eligibility(ServerPlayer owner, List<ItemStack> stock, long now) {
-		return stack -> Storage.indexContains(stock, stack)
-			&& !Reservations.isReserved(owner.getUUID(), stack.getItem(), now)
-			&& hasRoomFor(owner, stack);
-	}
-
-	private void collect(ServerLevel level, Allay allay, ServerPlayer owner) {
-		if (collectTarget == null || !(level.getEntity(collectTarget) instanceof ItemEntity item) || !item.isAlive()) {
-			collectTarget = null;
+	/** Right after being handed an item: stay put and look at the player, so they can hand over more. */
+	private void waitForMore(Allay allay, ServerPlayer owner) {
+		allay.getNavigation().stop();
+		allay.getLookControl().setLookAt(owner);
+		if (taskTicks >= CourierConfig.get().orderWaitTicks) {
+			evaluateCooldown = 0;
 			setTask(Task.IDLE);
-			return;
 		}
-
-		moveTo(allay, item.position(), SPEED_RETRIEVE_ITEM);
-		// Same reach as vanilla mob pickup: the allay's box grown by 1 block.
-		if (!allay.getBoundingBox().inflate(1.0).intersects(item.getBoundingBox())) {
-			return;
-		}
-
-		ItemStack remaining = item.getItem().copy();
-		ItemStack prototype = remaining.copyWithCount(1);
-		boolean thrownByOwner = item.getOwner() instanceof Player thrower && thrower.getUUID().equals(owner.getUUID());
-		BundleContents.Mutable cargo = cargo(allay).asMutable();
-		int inserted = cargo.tryInsert(remaining);
-		if (inserted > 0) {
-			setCargo(allay, cargo);
-			allay.take(item, inserted);
-			if (remaining.isEmpty()) {
-				item.discard();
-			} else {
-				item.setItem(remaining);
-			}
-			if (thrownByOwner && !Storage.indexContains(returnOnly, prototype)) {
-				returnOnly.add(prototype);
-			}
-		}
-
-		collectTarget = null;
-		evaluateCooldown = 0; // decide straight away: collect more, deliver or return
-		setTask(Task.IDLE);
 	}
 
-	/** Visits the containers holding the trip's items one by one, opening each like a player would. */
-	private void fetch(ServerLevel level, Allay allay) {
+	/** Opens containers one by one, in the order its memory suggests, until the orders are filled or the storage is searched. */
+	private void fetch(ServerLevel level, Allay allay, ServerPlayer owner) {
 		List<Storage.Spot> spots = reachable(storage.spots(level, home.pos()));
 		if (visitPos == null) {
-			Storage.Spot next = nextFetchSpot(allay, spots);
+			Storage.Spot next = nextFetchSpot(level, allay, owner, spots);
 			if (next == null) {
 				finishFetch(allay);
 				return;
@@ -360,54 +384,82 @@ public final class CourierBrain {
 			startVisit(next);
 		}
 		if (visit(allay, spots) == Visit.TRANSFER) {
-			takeFromContainer(level, allay, currentSpot.container());
+			takeFromContainer(level, allay, owner, currentSpot);
 		}
 	}
 
-	private Storage.@Nullable Spot nextFetchSpot(Allay allay, List<Storage.Spot> spots) {
-		List<Container> containers = Storage.containersOf(spots);
-		int freeUnits = TripPlanner.freeUnits(cargo(allay));
-		for (TripPlanner.Request request : trip) {
-			int units = TripPlanner.unitsPerItem(request.prototype());
-			if (units <= 0 || units > freeUnits) {
-				continue; // the bundle is too full for this one
+	/**
+	 * The next container to open for the first order that still wants items and fits in the bundle. An order for which
+	 * every container has been opened is exhausted: the storage has no more of it.
+	 */
+	private Storage.@Nullable Spot nextFetchSpot(ServerLevel level, Allay allay, ServerPlayer owner, List<Storage.Spot> spots) {
+		List<BlockPos> unopened = new ArrayList<>();
+		for (Storage.Spot spot : spots) {
+			if (!visited.contains(spot.pos())) {
+				unopened.add(spot.pos());
 			}
-			int source = Storage.extractSource(containers, request.prototype());
-			if (source >= 0) {
-				return spots.get(source);
+		}
+		BundleContents cargo = cargo(allay);
+		int freeUnits = TripPlanner.freeUnits(cargo);
+		long memoryTicks = CourierConfig.get().containerMemorySeconds * 20L;
+		for (int i = 0; i < orders.size(); i++) {
+			Order order = orders.get(i);
+			if (stillWanted(order, owner, cargo) <= 0 || TripPlanner.unitsPerItem(order.prototype()) > freeUnits) {
+				continue;
+			}
+			if (unopened.isEmpty()) {
+				if (!Storage.indexContains(foundThisTrip, order.prototype())) {
+					orders.set(i, new Order(order.prototype(), order.budget(), true)); // searched everywhere: none left
+				}
+				continue;
+			}
+			BlockPos pos = memory.searchOrder(unopened, order.prototype(), level.getGameTime(), memoryTicks, allay.getRandom()).get(0);
+			for (Storage.Spot spot : spots) {
+				if (spot.pos().equals(pos)) {
+					return spot;
+				}
 			}
 		}
 		return null;
 	}
 
-	/** Takes every trip item this container holds, so one visit can serve several requests. */
-	private void takeFromContainer(ServerLevel level, Allay allay, Container container) {
+	/** Takes whatever the orders still want from this container, sharing the bundle fairly, and remembers what it saw. */
+	private void takeFromContainer(ServerLevel level, Allay allay, ServerPlayer owner, Storage.Spot spot) {
+		visited.add(spot.pos());
 		BundleContents.Mutable cargo = cargo(allay).asMutable();
-		List<TripPlanner.Request> remaining = new ArrayList<>();
-		int moved = 0;
-		for (TripPlanner.Request request : trip) {
-			int got = Storage.extractInto(List.of(container), request.prototype(), request.amount(), cargo);
-			if (got > 0 && !Storage.indexContains(fetchedForOwner, request.prototype())) {
-				fetchedForOwner.add(request.prototype());
-			}
-			moved += got;
-			boolean stuck = got == 0 && Storage.extractSource(List.of(container), request.prototype()) >= 0;
-			if (got < request.amount() && !stuck) {
-				remaining.add(request.withAmount(request.amount() - got));
+		List<TripPlanner.Request> requests = new ArrayList<>();
+		for (Order order : orders) {
+			int wanted = stillWanted(order, owner, cargo.toImmutable());
+			if (wanted > 0) {
+				requests.add(new TripPlanner.Request(order.prototype(), wanted, 0));
 			}
 		}
-		trip = remaining;
+		int moved = 0;
+		for (TripPlanner.Request request : TripPlanner.allocate(requests, TripPlanner.freeUnits(cargo.toImmutable()))) {
+			int got = Storage.extractInto(List.of(spot.container()), request.prototype(), request.amount(), cargo);
+			if (got > 0 && !Storage.indexContains(foundThisTrip, request.prototype())) {
+				foundThisTrip.add(request.prototype());
+			}
+			moved += got;
+		}
 		setCargo(allay, cargo);
+		memory.remember(spot.pos(), Storage.stockIndex(List.of(spot.container())), level.getGameTime());
 		if (moved > 0) {
 			level.playSound(null, allay, SoundEvents.BUNDLE_INSERT, SoundSource.NEUTRAL, 0.8F, 1.0F);
 		}
 	}
 
-	private void finishFetch(Allay allay) {
-		releaseReservations();
-		trip = List.of();
+	/** Forgets which containers this trip opened, found items in or couldn't reach. */
+	private void clearTrip() {
+		visited.clear();
+		foundThisTrip.clear();
 		unreachable.clear();
-		setTask(cargo(allay).isEmpty() ? Task.IDLE : Task.DELIVER);
+	}
+
+	private void finishFetch(Allay allay) {
+		clearTrip();
+		evaluateCooldown = 0;
+		setTask(Task.IDLE);
 	}
 
 	/** Like vanilla: fly to the player, and once within 3 blocks (eye to eye) throw one item per tick. */
@@ -441,28 +493,67 @@ public final class CourierBrain {
 		setCargo(allay, cargo);
 
 		if (thrown == null) {
+			pickupCooldown = ITEM_PICKUP_COOLDOWN;
 			evaluateCooldown = 0;
 			setTask(Task.IDLE);
 			return;
 		}
+		int index = orderFor(thrown);
+		Order order = orders.get(index);
+		orders.set(index, new Order(order.prototype(), order.budget() - 1, order.exhausted()));
 		throwTo(level, allay, owner, thrown);
 	}
 
-	/** Brings each cargo stack to the container it belongs in, opening each like a player would. */
-	private void returnToStorage(ServerLevel level, Allay allay) {
-		if (cargo(allay).isEmpty()) {
-			finishReturn(level, allay);
+	/** Like vanilla: fly to the nearest dropped item and take it. */
+	private void collect(ServerLevel level, Allay allay) {
+		if (collectTarget == null || !(level.getEntity(collectTarget) instanceof ItemEntity item) || !item.isAlive()) {
+			collectTarget = null;
+			setTask(Task.IDLE);
+			return;
+		}
+
+		moveTo(allay, item.position(), SPEED_RETRIEVE_ITEM);
+		// Same reach as vanilla mob pickup: the allay's box grown by 1 block.
+		if (!allay.getBoundingBox().inflate(1.0).intersects(item.getBoundingBox())) {
+			return;
+		}
+
+		ItemStack remaining = item.getItem().copy();
+		BundleContents.Mutable cargo = cargo(allay).asMutable();
+		int inserted = cargo.tryInsert(remaining);
+		if (inserted > 0) {
+			setCargo(allay, cargo);
+			allay.take(item, inserted);
+			if (remaining.isEmpty()) {
+				item.discard();
+			} else {
+				item.setItem(remaining);
+			}
+		}
+
+		collectTarget = null;
+		evaluateCooldown = 0; // decide straight away: collect more or store
+		setTask(Task.IDLE);
+	}
+
+	/**
+	 * Brings everything that isn't for an open order to the drop-off copper chest, or without one back into storage,
+	 * opening each container like a player would. When nothing has room, it's left at the note block.
+	 */
+	private void store(ServerLevel level, Allay allay) {
+		if (!hasStorable(cargo(allay))) {
+			finishStore(level, allay);
 			return;
 		}
 		if (dropAtHome) {
 			dropCargoAtHome(level, allay);
 			return;
 		}
-		List<Storage.Spot> spots = reachable(storage.spots(level, home.pos()));
+		List<Storage.Spot> spots = storeSpots(level);
 		if (visitPos == null) {
-			Storage.Spot next = nextReturnSpot(allay, spots);
+			Storage.Spot next = nextStoreSpot(allay, spots);
 			if (next == null) {
-				dropAtHome = true; // storage is full
+				dropAtHome = true; // no room anywhere
 				return;
 			}
 			startVisit(next);
@@ -472,9 +563,17 @@ public final class CourierBrain {
 		}
 	}
 
-	private Storage.@Nullable Spot nextReturnSpot(Allay allay, List<Storage.Spot> spots) {
+	private List<Storage.Spot> storeSpots(ServerLevel level) {
+		Storage.Spot dropBox = Storage.dropBox(level, home.pos());
+		return reachable(dropBox != null ? List.of(dropBox) : storage.spots(level, home.pos()));
+	}
+
+	private Storage.@Nullable Spot nextStoreSpot(Allay allay, List<Storage.Spot> spots) {
 		List<Container> containers = Storage.containersOf(spots);
 		for (ItemStack stack : cargo(allay).itemCopies().toList()) {
+			if (!isStorable(stack)) {
+				continue;
+			}
 			int target = Storage.insertTarget(containers, stack);
 			if (target >= 0) {
 				return spots.get(target);
@@ -483,7 +582,7 @@ public final class CourierBrain {
 		return null;
 	}
 
-	/** Puts in every cargo stack that belongs in the open container. */
+	/** Puts in every storable cargo stack that belongs in the open container. */
 	private void putIntoContainer(ServerLevel level, Allay allay, List<Storage.Spot> spots) {
 		List<Container> containers = Storage.containersOf(spots);
 		int here = -1;
@@ -495,7 +594,7 @@ public final class CourierBrain {
 		BundleContents.Mutable left = new BundleContents.Mutable();
 		boolean stored = false;
 		for (ItemStack stack : cargo(allay).itemCopies().toList()) {
-			if (here >= 0 && Storage.insertTarget(containers, stack) == here) {
+			if (here >= 0 && isStorable(stack) && Storage.insertTarget(containers, stack) == here) {
 				int before = stack.getCount();
 				Storage.insert(List.of(currentSpot.container()), stack);
 				stored |= stack.getCount() < before;
@@ -510,31 +609,40 @@ public final class CourierBrain {
 		}
 	}
 
-	/** Storage is full: leave the rest at the note block, and never pick those items up again. */
+	/**
+	 * No container has room: leave the storable cargo on top of the note block (or of the copper chest on it), and never
+	 * pick those items up again.
+	 */
 	private void dropCargoAtHome(ServerLevel level, Allay allay) {
-		Vec3 target = Vec3.atCenterOf(home.pos().above());
+		BlockPos above = home.pos().above();
+		Vec3 target = Vec3.atCenterOf(level.getBlockState(above).isAir() ? above : above.above());
 		moveTo(allay, target, SPEED_DEPOSIT);
 		if (allay.position().distanceTo(target) > HOME_REACH) {
 			return;
 		}
+		BundleContents.Mutable left = new BundleContents.Mutable();
 		for (ItemStack stack : cargo(allay).itemCopies().toList()) {
+			if (!isStorable(stack)) {
+				left.tryInsert(stack);
+				continue;
+			}
 			ItemEntity dropped = new ItemEntity(level, target.x, target.y, target.z, stack);
 			dropped.setDefaultPickUpDelay();
 			level.addFreshEntity(dropped);
 			ignoredItems.add(dropped.getUUID());
 		}
-		setCargo(allay, new BundleContents.Mutable());
+		setCargo(allay, left);
 		level.playSound(null, allay, SoundEvents.BUNDLE_DROP_CONTENTS, SoundSource.NEUTRAL, 0.8F, 1.0F);
-		finishReturn(level, allay);
+		finishStore(level, allay);
 	}
 
-	private void finishReturn(ServerLevel level, Allay allay) {
+	private void finishStore(ServerLevel level, Allay allay) {
 		endVisit(allay);
 		dropAtHome = false;
 		unreachable.clear();
-		returnOnly.clear();
-		fetchedForOwner.clear();
 		pruneIgnoredItems(level);
+		pickupCooldown = ITEM_PICKUP_COOLDOWN;
+		evaluateCooldown = 0;
 		setTask(Task.IDLE);
 	}
 
@@ -673,61 +781,68 @@ public final class CourierBrain {
 		return count;
 	}
 
+	private static int countIn(BundleContents cargo, ItemStack prototype) {
+		return cargo.itemCopies().filter(stack -> ItemStack.isSameItemSameComponents(stack, prototype)).mapToInt(ItemStack::getCount).sum();
+	}
+
 	private static boolean hasRoomFor(Player owner, ItemStack stack) {
 		Inventory inventory = owner.getInventory();
 		return inventory.getSlotWithRemainingSpace(stack) != -1 || inventory.getFreeSlot() != -1;
 	}
 
-	/**
-	 * Whether a cargo item should go to the player: never items they threw away; always items fetched for them;
-	 * otherwise only when they're below the top-up threshold. Never when their inventory has no room.
-	 */
+	/** Cargo for an open order goes to the player while they're below one stack and have room. */
 	private boolean isDeliverable(ServerPlayer owner, ItemStack stack) {
-		if (Storage.indexContains(returnOnly, stack) || !hasRoomFor(owner, stack)) {
-			return false;
-		}
-		if (Storage.indexContains(fetchedForOwner, stack)) {
-			return true;
-		}
-		return countOf(owner, stack) < TripPlanner.scaledThreshold(stack, CourierConfig.get().topUpThreshold);
+		int index = orderFor(stack);
+		return index >= 0
+			&& orders.get(index).budget() > 0
+			&& countOf(owner, stack) < stack.getMaxStackSize()
+			&& hasRoomFor(owner, stack);
 	}
 
-	private void forgetItemsNotInCargo(BundleContents cargo) {
-		List<ItemStack> inCargo = cargo.itemCopies().toList();
-		fetchedForOwner.removeIf(prototype -> !Storage.indexContains(inCargo, prototype));
-		returnOnly.removeIf(prototype -> !Storage.indexContains(inCargo, prototype));
+	/** Everything that isn't for an open order is stored: pickups, and leftovers of finished orders. */
+	private boolean isStorable(ItemStack stack) {
+		return orderFor(stack) < 0;
 	}
 
-	private @Nullable ItemEntity findCollectible(ServerLevel level, Allay allay, ServerPlayer owner, BundleContents cargo, List<ItemStack> stock) {
+	private boolean hasStorable(BundleContents cargo) {
+		return cargo.itemCopies().anyMatch(this::isStorable);
+	}
+
+	/**
+	 * Like the vanilla allay's item sensor: the nearest item it can see within 32 blocks (16 up or down). Only with a
+	 * drop-off chest, no open orders, mob griefing on and not right after a drop-off. Unlike vanilla it takes any item,
+	 * but never one another player threw (so tossing items to a friend still works) or one it left at the note block.
+	 */
+	private @Nullable ItemEntity findCollectible(ServerLevel level, Allay allay, BundleContents cargo) {
 		int freeUnits = TripPlanner.freeUnits(cargo);
-		if (freeUnits <= 0) {
+		if (!orders.isEmpty() || freeUnits <= 0 || pickupCooldown > 0
+			|| !level.getGameRules().get(GameRules.MOB_GRIEFING) || Storage.dropBox(level, home.pos()) == null) {
 			return null;
 		}
-		int radius = CourierConfig.get().collectRadius;
 		List<ItemEntity> items = level.getEntitiesOfClass(
-			ItemEntity.class, owner.getBoundingBox().inflate(radius), item -> isCollectible(item, owner, freeUnits, stock)
+			ItemEntity.class, allay.getBoundingBox().inflate(SEE_ITEMS_XZ, SEE_ITEMS_Y, SEE_ITEMS_XZ),
+			item -> isCollectible(item, allay, freeUnits)
 		);
-		return items.stream().min(Comparator.comparingDouble(allay::distanceToSqr)).orElse(null);
+		items.sort((a, b) -> Double.compare(allay.distanceToSqr(a), allay.distanceToSqr(b)));
+		for (ItemEntity item : items) {
+			if (allay.hasLineOfSight(item)) {
+				return item;
+			}
+		}
+		return null;
 	}
 
-	/**
-	 * Only items the storage stocks or the player carries are collected; anything else is junk and is left to the
-	 * player or to despawn. Items thrown by other players are left alone, so trading by tossing items still works.
-	 */
-	private boolean isCollectible(ItemEntity item, ServerPlayer owner, int freeUnits, List<ItemStack> stock) {
-		if (!item.isAlive() || item.getAge() < MIN_ITEM_AGE || ignoredItems.contains(item.getUUID())) {
+	private boolean isCollectible(ItemEntity item, Allay allay, int freeUnits) {
+		if (!item.isAlive() || item.hasPickUpDelay() || ignoredItems.contains(item.getUUID()) || !item.closerThan(allay, SEE_ITEMS_XZ)) {
 			return false;
 		}
-		ItemStack stack = item.getItem();
-		int units = TripPlanner.unitsPerItem(stack);
+		int units = TripPlanner.unitsPerItem(item.getItem());
 		if (units <= 0 || units > freeUnits) {
 			return false;
 		}
-		if (!Storage.indexContains(stock, stack) && countOf(owner, stack) == 0) {
-			return false;
-		}
 		Entity thrower = item.getOwner();
-		return !(thrower instanceof Player player) || player.getUUID().equals(owner.getUUID());
+		UUID owner = allay.getBrain().getMemory(MemoryModuleType.LIKED_PLAYER).orElse(null);
+		return !(thrower instanceof Player player) || player.getUUID().equals(owner);
 	}
 
 	// ---------------------------------------------------------------- movement and throwing
@@ -744,7 +859,7 @@ public final class CourierBrain {
 			strollCooldown = 0;
 			return;
 		}
-		if (task == Task.IDLE && allay.getNavigation().isDone() && --strollCooldown <= 0) {
+		if (allay.getNavigation().isDone() && --strollCooldown <= 0) {
 			strollCooldown = 60 + allay.getRandom().nextInt(60);
 			var random = allay.getRandom();
 			Vec3 spot = ownerPos.add(
@@ -795,15 +910,5 @@ public final class CourierBrain {
 				it.remove();
 			}
 		}
-	}
-
-	private void releaseReservations() {
-		if (reservedFor != null) {
-			for (Item item : reservedItems) {
-				Reservations.release(reservedFor, item);
-			}
-			reservedFor = null;
-		}
-		reservedItems.clear();
 	}
 }

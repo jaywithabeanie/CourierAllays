@@ -20,18 +20,12 @@ public final class CourierConfig {
 
 	/** Max distance (blocks) between the player and the linked note block for deliveries to work. */
 	public int maxDistance = 64;
-	/** A stack counts as "low" below this amount (scaled down for items that stack to 16). */
-	public int refillThreshold = 16;
 	/** Radius (blocks) around the linked note block in which chests, barrels and shulker boxes count as storage. */
 	public int storageRadius = 8;
-	/** Radius (blocks) around the player in which the courier collects dropped items. */
-	public int collectRadius = 32;
-	/** Once a stack runs low, the trip also tops up every stocked item below this amount (scaled like the threshold). */
-	public int topUpThreshold = 32;
-	/** Ticks to wait after the first low stack before leaving, so stacks that run low meanwhile join the same trip. */
-	public int batchDelayTicks = 40;
-	/** How long (seconds) an item the player used up completely is still refilled. 0 turns this off. */
-	public int usedUpMemorySeconds = 180;
+	/** Ticks the courier waits after being handed an item, so more items can join the same errand. */
+	public int orderWaitTicks = 60;
+	/** How long (seconds) the courier remembers what it saw in a container. */
+	public int containerMemorySeconds = 300;
 
 	public static CourierConfig get() {
 		return instance;
@@ -55,12 +49,9 @@ public final class CourierConfig {
 	/** Clamps every value to a sensible range. Package-private for tests. */
 	void sanitize() {
 		maxDistance = Math.max(8, maxDistance);
-		refillThreshold = Math.clamp(refillThreshold, 1, 64);
-		topUpThreshold = Math.clamp(topUpThreshold, refillThreshold, 64);
 		storageRadius = Math.clamp(storageRadius, 1, 16);
-		collectRadius = Math.clamp(collectRadius, 1, 64);
-		batchDelayTicks = Math.clamp(batchDelayTicks, 0, 200);
-		usedUpMemorySeconds = Math.clamp(usedUpMemorySeconds, 0, 3600);
+		orderWaitTicks = Math.clamp(orderWaitTicks, 0, 200);
+		containerMemorySeconds = Math.clamp(containerMemorySeconds, 0, 3600);
 	}
 
 	private static void save() {

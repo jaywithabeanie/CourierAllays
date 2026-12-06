@@ -2,7 +2,9 @@ package com.jaywithabeanie.courierallays.mixin;
 
 import com.jaywithabeanie.courierallays.CourierBrain;
 import com.jaywithabeanie.courierallays.CourierHolder;
+import com.jaywithabeanie.courierallays.TripPlanner;
 import com.llamalad7.mixinextras.injector.v2.WrapWithCondition;
+import java.util.List;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.GlobalPos;
 import net.minecraft.core.component.DataComponents;
@@ -31,6 +33,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 public abstract class AllayMixin implements CourierHolder, ContainerUser {
 	@Unique
 	private static final String HOME_KEY = "courier_allays:home";
+	@Unique
+	private static final String ORDERS_KEY = "courier_allays:orders";
 
 	@Unique
 	private final CourierBrain courierAllays$courier = new CourierBrain();
@@ -78,6 +82,26 @@ public abstract class AllayMixin implements CourierHolder, ContainerUser {
 		}
 	}
 
+	/**
+	 * Handing a courier an item orders more of it. Dancing allays still duplicate with amethyst shards first. The
+	 * client can't see the orders, so it predicts success for anything a bundle can hold (to swing the arm).
+	 */
+	@Inject(method = "mobInteract", at = @At("HEAD"), cancellable = true)
+	private void courierAllays$takeOrder(Player player, InteractionHand hand, CallbackInfoReturnable<InteractionResult> cir) {
+		Allay self = (Allay) (Object) this;
+		ItemStack offered = player.getItemInHand(hand);
+		if (!CourierBrain.isCourier(self) || offered.isEmpty() || (self.isDancing() && offered.is(ItemTags.DUPLICATES_ALLAYS))) {
+			return;
+		}
+		if (self.level().isClientSide()) {
+			if (TripPlanner.unitsPerItem(offered) > 0) {
+				cir.setReturnValue(InteractionResult.SUCCESS);
+			}
+		} else if (courierAllays$courier.offer(self, player, offered)) {
+			cir.setReturnValue(InteractionResult.SUCCESS);
+		}
+	}
+
 	/** Couriers collect items with their own logic, never with the vanilla "matching item" pickup. */
 	@Inject(method = "wantsToPickUp", at = @At("HEAD"), cancellable = true)
 	private void courierAllays$noVanillaPickup(ServerLevel level, ItemStack itemStack, CallbackInfoReturnable<Boolean> cir) {
@@ -100,10 +124,15 @@ public abstract class AllayMixin implements CourierHolder, ContainerUser {
 	@Inject(method = "addAdditionalSaveData", at = @At("TAIL"))
 	private void courierAllays$save(ValueOutput output, CallbackInfo ci) {
 		output.storeNullable(HOME_KEY, GlobalPos.CODEC, courierAllays$courier.getHome());
+		List<CourierBrain.Order> orders = courierAllays$courier.getOrders();
+		if (!orders.isEmpty()) {
+			output.store(ORDERS_KEY, CourierBrain.Order.CODEC.listOf(), orders);
+		}
 	}
 
 	@Inject(method = "readAdditionalSaveData", at = @At("TAIL"))
 	private void courierAllays$load(ValueInput input, CallbackInfo ci) {
 		courierAllays$courier.setHome(input.read(HOME_KEY, GlobalPos.CODEC).orElse(null));
+		courierAllays$courier.setOrders(input.read(ORDERS_KEY, CourierBrain.Order.CODEC.listOf()).orElse(List.of()));
 	}
 }

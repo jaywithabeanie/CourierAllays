@@ -175,16 +175,6 @@ class StorageTest extends MinecraftTest {
 		assertEquals(0, Storage.insertTarget(List.<Container>of(shulker, chest), new ItemStack(Items.STONE)));
 	}
 
-	@Test
-	void extractSourceFindsTheContainerHoldingTheItem() {
-		SimpleContainer dirt = new SimpleContainer(3);
-		dirt.setItem(0, new ItemStack(Items.DIRT, 5));
-		SimpleContainer stone = new SimpleContainer(3);
-		stone.setItem(2, new ItemStack(Items.STONE, 5));
-		assertEquals(1, Storage.extractSource(List.of(dirt, stone), new ItemStack(Items.STONE)));
-		assertEquals(-1, Storage.extractSource(List.of(dirt, stone), new ItemStack(Items.COBBLESTONE)));
-	}
-
 	private static int count(Container container, Item item) {
 		return container.countItem(item);
 	}

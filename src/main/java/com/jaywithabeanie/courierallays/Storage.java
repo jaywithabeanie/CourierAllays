@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Set;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.world.Container;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.BundleContents;
@@ -19,7 +20,8 @@ import net.minecraft.world.level.block.state.properties.ChestType;
 import org.jspecify.annotations.Nullable;
 
 /**
- * The containers around a courier's note block: chests (incl. trapped and copper), barrels and placed shulker boxes.
+ * The containers around a courier's note block: chests (incl. trapped and copper), barrels and placed shulker boxes,
+ * plus the optional drop-off copper chest on top of the note block.
  */
 public final class Storage {
 	private static final int RESCAN_INTERVAL = 100;
@@ -40,7 +42,8 @@ public final class Storage {
 
 	/**
 	 * The containers near the note block, rescanning every few seconds. Double chests are combined into one container,
-	 * and chests that can't be opened (a block or cat on top) are skipped, like the copper golem does.
+	 * and chests that can't be opened (a block or cat on top) are skipped, like the copper golem does. The drop-off
+	 * copper chest on top of the note block ({@link #dropBox}) is never part of the storage.
 	 */
 	public List<Spot> spots(ServerLevel level, BlockPos noteBlock) {
 		long now = level.getGameTime();
@@ -51,30 +54,64 @@ public final class Storage {
 		}
 
 		List<Spot> result = new ArrayList<>(positions.size());
-		Set<BlockPos> covered = new HashSet<>();
+		Set<BlockPos> covered = new HashSet<>(dropBoxHalves(level, noteBlock));
 		for (BlockPos pos : positions) {
 			if (covered.contains(pos) || !level.isLoaded(pos)) {
 				continue;
 			}
-			BlockEntity blockEntity = level.getBlockEntity(pos);
-			if (!isStorage(blockEntity)) {
+			Spot spot = spotAt(level, pos);
+			if (spot == null) {
 				continue;
 			}
 			BlockState state = level.getBlockState(pos);
-			if (state.getBlock() instanceof ChestBlock chestBlock) {
-				Container combined = ChestBlock.getContainer(chestBlock, state, level, pos, false);
-				if (combined == null) {
-					continue;
-				}
-				if (state.getValue(ChestBlock.TYPE) != ChestType.SINGLE) {
-					covered.add(ChestBlock.getConnectedBlockPos(pos, state));
-				}
-				result.add(new Spot(pos, combined));
-			} else {
-				result.add(new Spot(pos, (Container) blockEntity));
+			if (state.getBlock() instanceof ChestBlock && state.getValue(ChestBlock.TYPE) != ChestType.SINGLE) {
+				covered.add(ChestBlock.getConnectedBlockPos(pos, state));
 			}
+			result.add(spot);
 		}
 		return result;
+	}
+
+	/**
+	 * The copper chest directly on top of the note block, if any: the courier's drop-off chest. It never takes items
+	 * out of it, but stores everything it doesn't hand to its player there.
+	 */
+	public static @Nullable Spot dropBox(ServerLevel level, BlockPos noteBlock) {
+		BlockPos above = noteBlock.above();
+		if (!level.isLoaded(above) || !level.getBlockState(above).is(BlockTags.COPPER_CHESTS)) {
+			return null;
+		}
+		return spotAt(level, above);
+	}
+
+	/** Both halves of the drop-off chest (one position for a single chest, none without a drop-off chest). */
+	private static List<BlockPos> dropBoxHalves(ServerLevel level, BlockPos noteBlock) {
+		BlockPos above = noteBlock.above();
+		if (!level.isLoaded(above)) {
+			return List.of();
+		}
+		BlockState state = level.getBlockState(above);
+		if (!state.is(BlockTags.COPPER_CHESTS)) {
+			return List.of();
+		}
+		if (state.getBlock() instanceof ChestBlock && state.getValue(ChestBlock.TYPE) != ChestType.SINGLE) {
+			return List.of(above, ChestBlock.getConnectedBlockPos(above, state));
+		}
+		return List.of(above);
+	}
+
+	/** The container at this position (a whole double chest for either half), or null if there's none to open. */
+	private static @Nullable Spot spotAt(ServerLevel level, BlockPos pos) {
+		BlockEntity blockEntity = level.getBlockEntity(pos);
+		if (!isStorage(blockEntity)) {
+			return null;
+		}
+		BlockState state = level.getBlockState(pos);
+		if (state.getBlock() instanceof ChestBlock chestBlock) {
+			Container combined = ChestBlock.getContainer(chestBlock, state, level, pos, false);
+			return combined == null ? null : new Spot(pos.immutable(), combined);
+		}
+		return new Spot(pos.immutable(), (Container) blockEntity);
 	}
 
 	public static List<Container> containersOf(List<Spot> spots) {
@@ -123,16 +160,6 @@ public final class Storage {
 			}
 		}
 		return holdingWithFreeSlot >= 0 ? holdingWithFreeSlot : anyFreeSlot;
-	}
-
-	/** @return the index of the first container holding the item, or -1 */
-	public static int extractSource(List<Container> containers, ItemStack prototype) {
-		for (int i = 0; i < containers.size(); i++) {
-			if (holdsItem(containers.get(i), prototype)) {
-				return i;
-			}
-		}
-		return -1;
 	}
 
 	public void invalidate() {
