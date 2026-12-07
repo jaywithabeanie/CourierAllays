@@ -1,0 +1,30 @@
+// Shared client settings: every mod and the Playground use one options.txt, kept in
+// ..\BeaniesFoundation\shared-client\options.txt. Applied by the mod and playground plugins.
+//
+// Before `runClient` starts the game, the shared file is copied into run\options.txt. While the game runs, every setting
+// changed in it is saved to the shared file as soon as Minecraft writes it (see OptionsSync, SharedOptionsService).
+// Only active when the live foundation is next to the project (so never in CI).
+
+import com.jaywithabeanie.foundation.SharedOptionsService
+import com.jaywithabeanie.foundation.StartSharedOptions
+import com.jaywithabeanie.foundation.StopSharedOptions
+
+def foundation = new File(rootDir.parentFile, 'BeaniesFoundation')
+if (new File(foundation, 'settings.gradle').isFile()) {
+	def central = new File(foundation, 'shared-client/options.txt')
+	def runOptions = file('run/options.txt')
+	def service = gradle.sharedServices.registerIfAbsent(SharedOptionsService.NAME, SharedOptionsService) {}
+
+	def stop = tasks.register('stopSharedSettings', StopSharedOptions) {
+		description = "Saves the last shared-settings changes after the game closes."
+		it.service.set(service)
+		it.usesService(service)
+		it.runOptions.set(runOptions)
+	}
+
+	tasks.matching { it.name == 'runClient' }.configureEach {
+		it.usesService(service)
+		it.doFirst(new StartSharedOptions(service, central, runOptions))
+		it.finalizedBy(stop)
+	}
+}

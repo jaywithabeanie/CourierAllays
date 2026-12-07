@@ -1,0 +1,101 @@
+// Everything a JayWithABeanie mod needs. A mod's build.gradle is just:
+//
+//     plugins { id 'com.jaywithabeanie.mod' }
+//
+// The mod id is read from src/main/resources/fabric.mod.json; the mod's own version comes from its gradle.properties.
+
+import com.jaywithabeanie.foundation.FoundationVersions
+import groovy.json.JsonSlurper
+
+plugins {
+	id 'com.jaywithabeanie.fabric-base'
+	id 'maven-publish'
+}
+
+def modJson = file('src/main/resources/fabric.mod.json')
+if (!modJson.isFile()) {
+	throw new GradleException("A mod needs src/main/resources/fabric.mod.json (its \"id\" is the mod id)")
+}
+def modId = new JsonSlurper().parse(modJson).id as String
+
+loom {
+	mods {
+		register(modId) {
+			sourceSet sourceSets.main
+		}
+	}
+}
+
+fabricApi {
+	// In-world GameTests live in src/gametest and run with `gradlew runGameTest` (also part of `gradlew build`).
+	configureTests {
+		createSourceSet = true
+		it.modId = "${modId}_gametest"
+		enableClientGameTests = false
+		eula = true
+	}
+}
+
+dependencies {
+	// Unit tests run inside Fabric Loader so Minecraft classes (ItemStack, containers...) can be used.
+	testImplementation "net.fabricmc:fabric-loader-junit:${FoundationVersions.get('loader_version')}"
+	testImplementation platform("org.junit:junit-bom:${FoundationVersions.get('junit_version')}")
+	testImplementation "org.junit.jupiter:junit-jupiter"
+	testRuntimeOnly "org.junit.platform:junit-platform-launcher"
+}
+
+test {
+	useJUnitPlatform()
+}
+
+processResources {
+	def version = project.version
+	inputs.property "version", version
+
+	filesMatching("fabric.mod.json") {
+		expand "version": version
+	}
+}
+
+java {
+	withSourcesJar()
+}
+
+jar {
+	def projectName = project.name
+	inputs.property "projectName", projectName
+
+	from("LICENSE") {
+		rename { "${it}_$projectName" }
+	}
+}
+
+publishing {
+	publications {
+		create("mavenJava", MavenPublication) {
+			from components.java
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The mod's foundation\ folder: a copy of ..\BeaniesFoundation, committed with the mod so GitHub CI (which only has
+// this repo) can build it. Refreshed by every `gradlew build`. Never edit it by hand: edit ..\BeaniesFoundation.
+// ---------------------------------------------------------------------------------------------------------------------
+def liveFoundation = new File(rootDir.parentFile, 'BeaniesFoundation')
+def hasLiveFoundation = new File(liveFoundation, 'settings.gradle').isFile()
+
+def syncFoundation = tasks.register('syncFoundation', Sync) {
+	group = 'beanie'
+	description = "Refreshes foundation\\ from ..\\BeaniesFoundation (the copy GitHub CI builds with)."
+	enabled = hasLiveFoundation
+	from(liveFoundation) {
+		include 'settings.gradle', 'build.gradle', 'gradle.properties', 'COPY-NOTICE.md'
+		include 'src/main/**'
+	}
+	into file('foundation')
+}
+
+tasks.named('build') {
+	dependsOn syncFoundation
+}

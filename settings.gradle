@@ -7,6 +7,12 @@ pluginManagement {
 		mavenCentral()
 		gradlePluginPortal()
 	}
+
+	// Beanie's Foundation: the shared build setup (versions, Loom, tests, run settings) for all of JayWithABeanie's mods.
+	// Uses the live ..\BeaniesFoundation when it is next to this mod; otherwise (GitHub CI) the copy in foundation\,
+	// which `gradlew build` keeps up to date.
+	def liveFoundation = new File(settingsDir, '../BeaniesFoundation').canonicalFile
+	includeBuild(new File(liveFoundation, 'settings.gradle').isFile() ? liveFoundation : new File(settingsDir, 'foundation'))
 }
 
 rootProject.name = 'courier-allays'

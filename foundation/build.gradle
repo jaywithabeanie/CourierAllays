@@ -1,0 +1,129 @@
+// Beanie's Foundation: the shared build setup for every JayWithABeanie mod and Beanie's Playground.
+// Builds the convention plugins in src/main/groovy (com.jaywithabeanie.mod, com.jaywithabeanie.playground) plus the
+// helper classes in src/main/java. Mods load this build through `pluginManagement { includeBuild(...) }`.
+
+plugins {
+	id 'groovy-gradle-plugin'
+}
+
+// OneDrive locks files in build/ while syncing them, which randomly breaks builds.
+if (projectDir.absolutePath.contains("OneDrive")) {
+	layout.buildDirectory = new File(System.getProperty("user.home"), ".gradle-builds/${rootProject.name}")
+}
+
+repositories {
+	maven {
+		name = 'Fabric'
+		url = 'https://maven.fabricmc.net/'
+	}
+	mavenCentral()
+	gradlePluginPortal()
+}
+
+dependencies {
+	// Loom, so the convention plugins can apply it. Its version is the one in gradle.properties.
+	implementation "net.fabricmc.fabric-loom:net.fabricmc.fabric-loom.gradle.plugin:${loom_version}"
+
+	testImplementation platform("org.junit:junit-bom:${junit_version}")
+	testImplementation "org.junit.jupiter:junit-jupiter"
+	testRuntimeOnly "org.junit.platform:junit-platform-launcher"
+}
+
+java {
+	toolchain {
+		languageVersion = JavaLanguageVersion.of(25)
+	}
+}
+
+test {
+	useJUnitPlatform()
+}
+
+// The plugins read the shared versions from this generated resource (see FoundationVersions).
+processResources {
+	def versions = [
+			minecraft_version : minecraft_version,
+			loader_version    : loader_version,
+			fabric_api_version: fabric_api_version,
+			junit_version     : junit_version,
+	]
+	inputs.properties versions
+	filesMatching("**/versions.properties") {
+		expand versions
+	}
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// gradlew newMod -PmodName=MyMod -PmodId=my_mod -Plicense=MIT [-Pdescription="..."] [-PtargetDir=C:\somewhere]
+// Creates Mods\MyMod\ from templates/mod. The skeleton is small on purpose: the real setup lives in the plugins.
+// ---------------------------------------------------------------------------------------------------------------------
+def newModName = providers.gradleProperty("modName")
+def newModId = providers.gradleProperty("modId")
+def newModLicense = providers.gradleProperty("license")
+def newModDescription = providers.gradleProperty("description").orElse("A Fabric mod by JayWithABeanie.")
+def newModTarget = providers.gradleProperty("targetDir")
+def modsFolder = projectDir.parentFile
+
+tasks.register("newMod", Copy) {
+	group = "beanie"
+	description = "Creates a new mod folder next to the foundation from templates/mod."
+
+	def name = newModName.orNull
+	def id = newModId.orNull
+	def license = newModLicense.orNull
+	def target = newModTarget.map { new File(it) }.orElse(name == null ? null : new File(modsFolder, name)).orNull
+
+	doFirst {
+		if (name == null || id == null || license == null) {
+			throw new GradleException("Usage: gradlew newMod -PmodName=MyMod -PmodId=my_mod -Plicense=MIT")
+		}
+		if (!(id ==~ /[a-z][a-z0-9_]{1,63}/)) {
+			throw new GradleException("modId must be lowercase letters, digits and underscores, like my_mod")
+		}
+		if (target.exists() && target.list().length > 0) {
+			throw new GradleException("${target} already exists and is not empty")
+		}
+	}
+
+	if (name == null || id == null || license == null) {
+		return
+	}
+
+	def pkg = id.replace("_", "")
+	def tokens = [
+			MOD_NAME       : name.replaceAll(/([a-z])([A-Z])/, '$1 $2'),
+			MOD_FOLDER     : name,
+			MOD_ID         : id,
+			MOD_ARTIFACT   : id.replace("_", "-"),
+			MOD_PACKAGE    : pkg,
+			MOD_CLASS      : name,
+			MOD_LICENSE    : license,
+			MOD_DESCRIPTION: newModDescription.get(),
+			YEAR           : String.valueOf(java.time.Year.now().value),
+	]
+	inputs.properties tokens
+
+	from("templates/mod") {
+		exclude "LICENSE-*"
+		filter(org.apache.tools.ant.filters.ReplaceTokens, tokens: tokens)
+		eachFile { it.path = it.path.replace("__pkg__", pkg).replace("__Class__", name).replace("dot-", ".") }
+	}
+	from("templates/mod") {
+		include "LICENSE-${license}"
+		rename { "LICENSE" }
+		filter(org.apache.tools.ant.filters.ReplaceTokens, tokens: tokens)
+	}
+	// The Gradle wrapper (scripts and jar) comes from the foundation itself, without token filtering.
+	from(projectDir) {
+		include "gradlew", "gradlew.bat", "gradle/wrapper/**"
+	}
+	into target
+	includeEmptyDirs = false
+
+	doLast { task ->
+		if (!new File(target, "LICENSE").exists()) {
+			task.logger.warn("No templates/mod/LICENSE-${license} exists: add a LICENSE file to ${target} yourself.")
+		}
+		task.logger.lifecycle("Created ${target}. Next: git init there, then `gradlew build`.")
+	}
+}

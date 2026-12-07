@@ -1,0 +1,48 @@
+// The setup shared by mods and the Playground: Loom, Java 25, Minecraft + Fabric versions, the OneDrive build folder,
+// the fixed dev player, GameTests and the shared client settings.
+
+import com.jaywithabeanie.foundation.FoundationVersions
+
+plugins {
+	id 'java'
+	id 'net.fabricmc.fabric-loom'
+	id 'com.jaywithabeanie.shared-options'
+}
+
+group = 'com.jaywithabeanie'
+
+// OneDrive locks files in build/ while syncing them, which randomly breaks builds.
+// When the project lives in OneDrive, keep the build output in the user folder instead (not synced).
+if (projectDir.absolutePath.contains("OneDrive")) {
+	layout.buildDirectory = new File(System.getProperty("user.home"), ".gradle-builds/${rootProject.name}")
+}
+
+loom {
+	runs {
+		client {
+			// A fixed player on every launch, so worlds remember the player. The real player ID of the
+			// JayWithABeanie account also makes the client load that account's skin (a public lookup, no login).
+			programArgs "--username", "JayWithABeanie", "--uuid", "606c7c4f-3d4d-4b0b-ac3d-193ac0b1ded1"
+		}
+		configureEach {
+			// Loom's own IntelliJ run configs start Java directly and skip Gradle, so the shared settings (and, in the
+			// Playground, the mod scan) would not run. Projects ship Gradle run configs in .run\ instead.
+			ideConfigGenerated = false
+		}
+	}
+}
+
+dependencies {
+	minecraft "com.mojang:minecraft:${FoundationVersions.get('minecraft_version')}"
+	implementation "net.fabricmc:fabric-loader:${FoundationVersions.get('loader_version')}"
+	implementation "net.fabricmc.fabric-api:fabric-api:${FoundationVersions.get('fabric_api_version')}"
+}
+
+tasks.withType(JavaCompile).configureEach {
+	it.options.release = 25
+}
+
+java {
+	sourceCompatibility = JavaVersion.VERSION_25
+	targetCompatibility = JavaVersion.VERSION_25
+}
