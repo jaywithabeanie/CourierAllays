@@ -1,5 +1,5 @@
 // The setup shared by mods and the Playground: Loom, Java 25, Minecraft + Fabric versions, the OneDrive build folder,
-// the fixed dev player, GameTests and the shared client settings.
+// the fixed dev player, opening a world, GameTests and the shared client settings.
 
 import com.jaywithabeanie.foundation.FoundationVersions
 
@@ -30,6 +30,14 @@ loom {
 			ideConfigGenerated = false
 		}
 	}
+}
+
+// Beanie's Hub can open a saved world directly. It puts the name of the world's folder in this variable; without it the
+// game opens at its main menu. Only read right before the game starts, so another world doesn't make Gradle set up the
+// project again.
+def world = providers.environmentVariable('BEANIES_HUB_WORLD')
+tasks.matching { it.name == 'runClient' }.configureEach {
+	it.argumentProviders.add({ world.present ? ['--quickPlaySingleplayer', world.get()] : [] } as CommandLineArgumentProvider)
 }
 
 dependencies {
