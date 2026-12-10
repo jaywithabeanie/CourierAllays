@@ -25,8 +25,8 @@ loom {
 			programArgs "--username", "JayWithABeanie", "--uuid", "606c7c4f-3d4d-4b0b-ac3d-193ac0b1ded1"
 		}
 		configureEach {
-			// Loom's own IntelliJ run configs start Java directly and skip Gradle, so the shared settings (and, in the
-			// Playground, the mod scan) would not run. Projects ship Gradle run configs in .run\ instead.
+			// Loom's own IntelliJ run configs start Java directly and skip Gradle, so the shared settings would
+			// not be used. Projects ship Gradle run configs in .run\ instead.
 			ideConfigGenerated = false
 		}
 	}

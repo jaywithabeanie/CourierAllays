@@ -1,16 +1,6 @@
-// Beanie's Playground: the shared Fabric setup plus the smoke GameTest that checks every mod loaded.
-// The mods themselves are found by the Playground's settings.gradle and added in its build.gradle.
+// Beanie's Playground: the shared Fabric setup, for a game that plays several mods together. Beanie's Hub writes the project
+// that uses this plugin, with the mods of the set you launch (BeaniesHub\backend\playground\).
 
 plugins {
 	id 'com.jaywithabeanie.fabric-base'
-}
-
-fabricApi {
-	// The smoke test in src/gametest runs with `gradlew runGameTest` (also part of `gradlew build`).
-	configureTests {
-		createSourceSet = true
-		modId = "beanies_playground_gametest"
-		enableClientGameTests = false
-		eula = true
-	}
 }

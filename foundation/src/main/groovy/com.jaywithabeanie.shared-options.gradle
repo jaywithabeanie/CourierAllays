@@ -3,13 +3,16 @@
 //
 // Before `runClient` starts the game, the shared file is copied into run\options.txt. While the game runs, every setting
 // changed in it is saved to the shared file as soon as Minecraft writes it (see OptionsSync, SharedOptionsService).
-// Only active when the live foundation is next to the project (so never in CI).
+// The live foundation is next to the project; a Playground set is somewhere else, so it says where the foundation is.
+// Only active when it's there (so never in CI).
 
 import com.jaywithabeanie.foundation.SharedOptionsService
 import com.jaywithabeanie.foundation.StartSharedOptions
 import com.jaywithabeanie.foundation.StopSharedOptions
 
-def foundation = new File(rootDir.parentFile, 'BeaniesFoundation')
+def foundation = gradle.ext.has('beaniesFoundation')
+		? gradle.ext.beaniesFoundation as File
+		: new File(rootDir.parentFile, 'BeaniesFoundation')
 if (new File(foundation, 'settings.gradle').isFile()) {
 	def central = new File(foundation, 'shared-client/options.txt')
 	def runOptions = file('run/options.txt')
