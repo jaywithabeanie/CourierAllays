@@ -1,0 +1,38 @@
+// Versions and docs of a mod. Applied by the mod plugin.
+//
+//     gradlew -q startVersion -Pto=1.2.3     makes the branch release/1.2.3 from the newest main
+//     gradlew -q renameVersion -Pto=1.3.0    gives the current version another number
+//     gradlew -q checkVersion                says what's missing before it can be released
+//     gradlew -q finishVersion               merges it into main and waits until GitHub has released it
+//
+// How it works is in ModVersions. `checkDocs` is part of `gradlew build`.
+
+import com.jaywithabeanie.foundation.DocsTask
+import com.jaywithabeanie.foundation.VersionTask
+
+[
+		startVersion : [VersionTask.Step.START, 'Starts a new version on its own branch (-Pto=1.2.3).'],
+		renameVersion: [VersionTask.Step.RENAME, 'Gives the current version another number (-Pto=1.3.0).'],
+		checkVersion : [VersionTask.Step.CHECK, 'Checks whether the current version can be released.'],
+		finishVersion: [VersionTask.Step.FINISH, 'Merges the current version into main, so GitHub releases it.'],
+].each { name, about ->
+	tasks.register(name, VersionTask) {
+		group = 'beanie'
+		description = about[1]
+		step = about[0]
+		to = providers.gradleProperty('to')
+		mod = layout.projectDirectory
+	}
+}
+
+def checkDocs = tasks.register('checkDocs', DocsTask) {
+	group = 'beanie'
+	description = 'Checks the size, links and names in the docs.'
+	mod = layout.projectDirectory
+	// The docs link to the rules in the copy of the foundation.
+	mustRunAfter 'syncFoundation'
+}
+
+tasks.named('check') {
+	dependsOn checkDocs
+}

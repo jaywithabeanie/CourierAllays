@@ -9,6 +9,7 @@ import groovy.json.JsonSlurper
 
 plugins {
 	id 'com.jaywithabeanie.fabric-base'
+	id 'com.jaywithabeanie.versions'
 	id 'maven-publish'
 }
 
@@ -91,7 +92,7 @@ def syncFoundation = tasks.register('syncFoundation', Sync) {
 	enabled = hasLiveFoundation
 	from(liveFoundation) {
 		include 'settings.gradle', 'build.gradle', 'gradle.properties', 'COPY-NOTICE.md'
-		include 'src/main/**'
+		include 'src/main/**', 'docs/rules/**'
 	}
 	into file('foundation')
 }
