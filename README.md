@@ -16,5 +16,7 @@ with Fabric and Fabric API.
 
 In multiplayer, the server and all players need the mod.
 
+Download it from [CurseForge](https://www.curseforge.com/minecraft/mc-mods/courier-allays).
+
 _In beta:_ please report what goes wrong on the [issues page](https://github.com/JayWithABeanie/CourierAllays/issues).
 How it works inside: [docs/README.md](docs/README.md).
