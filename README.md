@@ -16,4 +16,5 @@ with Fabric and Fabric API.
 
 In multiplayer, the server and all players need the mod.
 
-_Work in progress._ How it works inside: [docs/README.md](docs/README.md).
+_In beta:_ please report what goes wrong on the [issues page](https://github.com/JayWithABeanie/CourierAllays/issues).
+How it works inside: [docs/README.md](docs/README.md).

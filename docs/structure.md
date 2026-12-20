@@ -28,4 +28,5 @@ In `mixin/`. Names of things we add start with `courierAllays$`.
 ## The rest
 
 - `src/main/resources/`: the mod's details, the list of mixins, and the icon, which is made from `art/icon.svg`.
+- `curseforge/`: the text and picture of the mod's page on CurseForge. Changes have to be put there by hand.
 - `foundation/`: a copy of the build setup in Beanie's Foundation that `gradlew build` refreshes. Never change it here.

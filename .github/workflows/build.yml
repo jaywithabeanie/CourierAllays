@@ -1,5 +1,5 @@
 # Builds and tests the mod after every push. On main it also releases the mod, once the tests have passed and when its
-# version has no release yet. A version gets on main with `gradlew finishVersion`.
+# version has no release yet, and then uploads it to CurseForge. A version gets on main with `gradlew finishVersion`.
 
 name: build
 on: [pull_request, push]
@@ -40,6 +40,8 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+    outputs:
+      released: ${{ steps.release.outputs.released }}
     steps:
       - name: checkout repository
         uses: actions/checkout@v6
@@ -51,6 +53,7 @@ jobs:
           name: Artifacts
           path: built
       - name: release
+        id: release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -61,3 +64,34 @@ jobs:
           fi
           jar=$(find built -name "*-$version.jar")
           gh release create "v$version" "$jar" --target "$GITHUB_SHA" --title "$version" --notes-file "docs/changelog/$version.md"
+          echo "released=true" >> "$GITHUB_OUTPUT"
+
+  # A job of its own, so that a failed upload can be tried again with "Re-run failed jobs".
+  curseforge:
+    needs: release
+    if: needs.release.outputs.released == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: checkout repository
+        uses: actions/checkout@v6
+      - name: setup jdk
+        uses: actions/setup-java@v5
+        with:
+          java-version: '25'
+          distribution: 'microsoft'
+      - name: make gradle wrapper executable
+        run: chmod +x ./gradlew
+      - name: get the built mod
+        uses: actions/download-artifact@v8
+        with:
+          name: Artifacts
+          path: built
+      - name: upload to curseforge
+        env:
+          CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
+        run: |
+          version=$(sed -n 's/^version=\([0-9.]*\).*/\1/p' gradle.properties)
+          ./gradlew publishMods -PbuiltJar="$(find built -name "*-$version.jar")"

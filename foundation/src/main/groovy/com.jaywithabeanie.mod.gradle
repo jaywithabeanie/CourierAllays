@@ -10,6 +10,7 @@ import groovy.json.JsonSlurper
 plugins {
 	id 'com.jaywithabeanie.fabric-base'
 	id 'com.jaywithabeanie.versions'
+	id 'com.jaywithabeanie.publishing'
 	id 'maven-publish'
 }
 

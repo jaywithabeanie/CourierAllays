@@ -1,0 +1,56 @@
+// Uploads a released mod to CurseForge. Applied by the mod plugin, and run by the mod's workflow on GitHub.
+//
+//     gradlew publishMods -PbuiltJar=path\to\mod.jar    uploads that file; needs CURSEFORGE_TOKEN in the environment
+//     gradlew publishMods -PdryRun                      uploads nothing, and puts the result in the build folder
+//
+// A mod's gradle.properties says where it goes: curseforge_id is the project's number. Without it, nothing is uploaded.
+// curseforge_optional has the slugs of mods that go well with it, with commas in between.
+
+import com.jaywithabeanie.foundation.FoundationVersions
+import groovy.json.JsonSlurper
+
+plugins {
+	id 'java'
+	id 'me.modmuss50.mod-publish-plugin'
+}
+
+def setting = { String name -> (findProperty(name) ?: '').toString().strip() }
+def curseforgeId = setting('curseforge_id')
+def optionalMods = setting('curseforge_optional').split(',')*.strip().findAll()
+def builtJar = setting('builtJar')
+def modVersion = project.version.toString()
+def modName = new JsonSlurper().parse(file('src/main/resources/fabric.mod.json')).name as String
+
+publishMods {
+	// GitHub passes the file that it tested and released, so CurseForge gets exactly that one.
+	file = builtJar ? layout.projectDirectory.file(builtJar) : tasks.named('jar').flatMap { it.archiveFile }
+	version = modVersion
+	displayName = "${modName} ${modVersion}"
+	changelog = providers.fileContents(layout.projectDirectory.file("docs/changelog/${modVersion}.md")).asText
+	type = modVersion.startsWith('0.') ? BETA : STABLE
+	modLoaders.add('fabric')
+	dryRun = providers.gradleProperty('dryRun').present
+
+	if (curseforgeId) {
+		curseforge {
+			projectId = curseforgeId
+			accessToken = providers.environmentVariable('CURSEFORGE_TOKEN')
+			minecraftVersions.add(FoundationVersions.get('minecraft_version'))
+			javaVersions.add(JavaVersion.VERSION_25)
+			client = true
+			server = true
+			requires('fabric-api')
+			if (optionalMods) {
+				optional(*optionalMods)
+			}
+		}
+	}
+}
+
+if (!curseforgeId) {
+	tasks.named('publishMods') {
+		doLast {
+			logger.warn('Nothing uploaded: gradle.properties has no curseforge_id yet.')
+		}
+	}
+}

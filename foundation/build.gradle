@@ -23,6 +23,8 @@ repositories {
 dependencies {
 	// Loom, so the convention plugins can apply it. Its version is the one in gradle.properties.
 	implementation "net.fabricmc.fabric-loom:net.fabricmc.fabric-loom.gradle.plugin:${loom_version}"
+	// Uploads mods to CurseForge (com.jaywithabeanie.publishing).
+	implementation "me.modmuss50.mod-publish-plugin:me.modmuss50.mod-publish-plugin.gradle.plugin:${publish_plugin_version}"
 
 	testImplementation platform("org.junit:junit-bom:${junit_version}")
 	testImplementation "org.junit.jupiter:junit-jupiter"

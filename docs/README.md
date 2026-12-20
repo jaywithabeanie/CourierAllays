@@ -31,4 +31,4 @@ Start here and read only the page you need. Details of a single file are in that
 | `gradlew -q startVersion -Pto=1.2.3`  | Starts a version on its own branch, `release/1.2.3`          |
 | `gradlew -q renameVersion -Pto=1.3.0` | Gives that version another number                            |
 | `gradlew -q checkVersion`             | Says what's missing before it can be released                |
-| `gradlew -q finishVersion`            | Merges it into `main` and waits until GitHub has released it |
+| `gradlew -q finishVersion`            | Merges it into `main` and waits until it is on GitHub and CurseForge |
