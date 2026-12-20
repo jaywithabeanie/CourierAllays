@@ -33,10 +33,12 @@ In `config/courier_allays.json`, read again every time the world or server start
 - [Fabric API](https://www.curseforge.com/minecraft/mc-mods/fabric-api)
 - In multiplayer, the server and all players need the mod.
 
-## Goes well with
-
-**Enhanced Copper Golems:** use a copper chest as the drop-off, and a copper golem sorts the leftovers back into your storage. Neither mod needs the other.
-
 ## Beta
 
 This mod is new, so please report anything that goes wrong on [GitHub](https://github.com/JayWithABeanie/CourierAllays/issues). The source code is there too, under the MIT license.
+
+## Other mods by JayWithABeanie
+
+[![Enhanced Copper Golems](https://raw.githubusercontent.com/JayWithABeanie/EnhancedCopperGolems/main/curseforge/banner.png)](https://www.curseforge.com/minecraft/mc-mods/enhanced-copper-golems)
+
+Works well together: put a copper chest on the note block, and a copper golem sorts what the courier drops off there.
